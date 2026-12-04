@@ -1,7 +1,7 @@
 """Render tracking poses in RViz using standard ROS markers."""
 
 import rclpy
-from geometry_msgs.msg import PoseArray, PoseStamped, Vector3
+from geometry_msgs.msg import Point, PoseArray, PoseStamped, Vector3
 from rclpy.duration import Duration
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
@@ -44,10 +44,18 @@ def make_marker(header, name, marker_id, marker_type, size, color):
 
 
 def head_markers(message, raw):
-    size = (0.19, 0.10, 0.10) if raw else (0.10, 0.19, 0.10)
+    width, height, depth = 0.19, 0.10, 0.08
+    size = (width, height, depth) if raw else (depth, width, height)
     box = make_marker(message.header, "head", 0, Marker.CUBE, size, (0.76, 0.83, 0.94, 1.0))
     box.pose = message.pose
-    return [box]
+
+    forward = make_marker(message.header, "head", 1, Marker.ARROW,
+                          (0.012, 0.027, 0.022), (1.0, 0.64, 0.20, 1.0))
+    forward.pose = message.pose
+    # The points are local to the headset: forward is -Z in WebXR and +X in ROS.
+    distances = (depth / 2, depth / 2 + 0.07)
+    forward.points = [Point(z=-d) if raw else Point(x=d) for d in distances]
+    return [box, forward]
 
 
 def hand_markers(side, message):
