@@ -1,0 +1,210 @@
+"""Serve Vuer's bundled viewer and feed its WebSocket events to tracking."""
+
+import asyncio
+import logging
+import signal
+from contextlib import suppress
+from importlib.resources import files
+from time import monotonic
+
+import qrcode
+from aiohttp import web
+from vuer import Vuer
+from vuer.schemas import Hands, Head, MotionControllers, Scene
+
+from .events import CONTROLLERS_KEY, HANDS_KEY, HEAD_KEY, STATUS_EVENT
+
+LOGGER = logging.getLogger(__name__)
+
+DISPLAY_CONTROLS = """
+<div id="webxr-display">
+  <nav aria-label="表示モード">
+    <button id="webxr-passthrough" type="button" aria-pressed="false" disabled>パススルー</button>
+    <button id="webxr-browser" type="button" aria-pressed="true">ブラウザ表示</button>
+  </nav>
+  <p id="webxr-display-status" role="status" hidden></p>
+</div>
+"""
+
+
+class TrackingVuer(Vuer):
+    async def uplink(self, session):
+        """Wait between idle polls instead of continuously waking the event loop."""
+        sid = session.CURRENT_WS_ID
+        queue = session.uplink_queue
+        while sid in self.ws:
+            if not queue:
+                await asyncio.sleep(0.005)
+                continue
+            try:
+                await self.send(sid, event_bytes=queue.popleft())
+            except ConnectionError:
+                ws = self.ws.get(sid)
+                if ws is not None:
+                    await ws.close()
+                return
+
+
+def print_connection(network, qr_code):
+    print("webxr_tracking_ros2", flush=True)
+    print(f"Server: listening on {network.listen_host} port {network.port} (HTTPS / WSS)", flush=True)
+    print(f"Network mode: {network.mode}", flush=True)
+    print(f"Quest WebXR URL: {network.url}", flush=True)
+    print("XR device: disconnected (waiting for connection)", flush=True)
+    if qr_code:
+        qr = qrcode.QRCode(border=4)
+        qr.add_data(network.url)
+        qr.print_ascii(tty=False, invert=True)
+        print(flush=True)
+
+
+def make_server(*, network, fps, input_mode, tracking, clock, poll_ros=lambda: None):
+    app = TrackingVuer(
+        host=network.listen_host, port=network.port, cors=network.origin,
+        workspace=".", auth=False, free_port=False,
+    )
+    index = (app.client_root / "index.html").read_text(encoding="utf-8")
+    if "</head>" not in index or "</body>" not in index:
+        raise RuntimeError("The bundled Vuer index has no HTML head or body")
+    index = index.replace(
+        "</head>",
+        '<link rel="stylesheet" href="/tracking-display.css">'
+        '<script src="/tracking-status.js"></script></head>',
+        1,
+    ).replace("</body>", f"{DISPLAY_CONTROLS}</body>", 1)
+    package = files(__package__)
+    status_script = package.joinpath("tracking_status.js").read_text(encoding="utf-8")
+    display_style = package.joinpath("tracking_display.css").read_text(encoding="utf-8")
+    assets = (app.client_root / "assets").resolve()
+    sockets = set()
+
+    # Allow stock WebXR input models while blocking the starter MuJoCo script.
+    csp = (
+        "script-src 'self' 'wasm-unsafe-eval'; "
+        f"connect-src 'self' data: blob: {network.websocket} "
+        "https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0/dist/profiles/"
+    )
+
+    async def client_index(request):
+        if request.headers.get("Upgrade", "").lower() != "websocket":
+            if request.query.get("ws") != network.websocket:
+                raise web.HTTPFound(network.url)
+            return web.Response(
+                text=index, content_type="text/html", headers={"Content-Security-Policy": csp},
+            )
+
+        if request.headers.get("Origin") not in (None, network.origin):
+            raise web.HTTPForbidden(text="Origin not allowed")
+
+        # Keep Vuer's session and event handling, with heartbeat and message limits.
+        ws = web.WebSocketResponse(heartbeat=3, max_msg_size=65536)
+        await ws.prepare(request)
+        sockets.add(ws)
+        try:
+            await app.downlink(request, ws)
+        except (ValueError, TypeError, ConnectionError) as error:
+            LOGGER.debug("WebSocket ended: %s", error)
+        finally:
+            for sid, connection in tuple(app.ws.items()):
+                if connection is ws:
+                    await app.close_ws(sid)
+                    break
+            await ws.close()
+            sockets.discard(ws)
+        return ws
+
+    async def client_asset(request):
+        asset = (assets / request.match_info["filename"]).resolve()
+        if not asset.is_relative_to(assets) or not asset.is_file():
+            raise web.HTTPNotFound()
+        return web.FileResponse(asset)
+
+    async def client_status(_):
+        return web.Response(text=status_script, content_type="text/javascript")
+
+    async def client_display_style(_):
+        return web.Response(text=display_style, content_type="text/css")
+
+    async def client_metadata(request):
+        return web.FileResponse(app.client_root / request.path[1:])
+
+    app.app.router.add_get("/", client_index, allow_head=False)
+    app.app.router.add_get("/assets/{filename:.*}", client_asset)
+    app.app.router.add_get("/tracking-status.js", client_status)
+    app.app.router.add_get("/tracking-display.css", client_display_style)
+    app.app.router.add_get("/index.pageContext.json", client_metadata)
+    app.app.router.add_get("/favicon.ico", client_metadata)
+
+    @app.spawn
+    async def stream(session):
+        client = session.CURRENT_WS_ID
+        if not tracking.connect(client):
+            LOGGER.info("Rejected an additional Vuer client")
+            return
+        try:
+            print("XR device: connected", flush=True)
+            components = [Head(key=HEAD_KEY, stream=True, fps=fps)]
+            if input_mode in ("both", "hands"):
+                components.append(Hands(
+                    key=HANDS_KEY, stream=True, fps=fps, hideLeft=True, hideRight=True,
+                ))
+            if input_mode in ("both", "controllers"):
+                components.append(MotionControllers(
+                    key=CONTROLLERS_KEY, stream=True, fps=fps, left=True, right=True,
+                ))
+            session.set @ Scene(bgChildren=components, frameloop="always")
+            await session.forever()
+        finally:
+            tracking.disconnect(client)
+            print("XR device: disconnected", flush=True)
+
+    async def receive(event, session):
+        tracking.receive(
+            session.CURRENT_WS_ID, event.etype, getattr(event, "key", None), event.value,
+            monotonic(), clock(),
+        )
+
+    for event in (STATUS_EVENT, "HEAD_MOVE", "HAND_MOVE", "CONTROLLER_MOVE"):
+        app.add_handler(event, receive)
+
+    async def housekeep():
+        while True:
+            poll_ros()
+            tracking.expire(monotonic())
+            await asyncio.sleep(0.02)
+
+    async def housekeeping(_):
+        task = asyncio.create_task(housekeep())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    async def close_clients(_):
+        # WS receive loops otherwise wait for clients during aiohttp shutdown.
+        await asyncio.gather(*(ws.close() for ws in tuple(sockets)))
+
+    app.app.cleanup_ctx.append(housekeeping)
+    app.app.on_shutdown.append(close_clients)
+    return app
+
+
+async def serve(app, network, tls, qr_code):
+    runner = web.AppRunner(app.app, access_log=None)
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    signals = (signal.SIGINT, signal.SIGTERM)
+    for signum in signals:
+        loop.add_signal_handler(signum, stop.set)
+    try:
+        await runner.setup()
+        site = web.TCPSite(runner, network.listen_host, network.port, ssl_context=tls)
+        await site.start()
+        print_connection(network, qr_code)
+        await stop.wait()
+    finally:
+        for signum in signals:
+            loop.remove_signal_handler(signum)
+        await runner.cleanup()

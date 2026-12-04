@@ -1,0 +1,63 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/MarkerArray
+      Enabled: true
+      Name: XR hands and headset
+      Topic:
+        Value: /xr/markers
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 10
+    - Class: rviz_default_plugins/Pose
+      Enabled: true
+      Name: Left controller ray
+      Topic:
+        Value: /xr/left/controller_pose
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 5
+      Shape: Axes
+      Axes Length: 0.12
+      Axes Radius: 0.006
+    - Class: rviz_default_plugins/Pose
+      Enabled: true
+      Name: Right controller ray
+      Topic:
+        Value: /xr/right/controller_pose
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Depth: 5
+      Shape: Axes
+      Axes Length: 0.12
+      Axes Radius: 0.006
+  Enabled: true
+  Global Options:
+    Background Color: 30; 32; 37
+    Fixed Frame: webxr
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Distance: 2.2
+      Focal Point:
+        X: 0
+        Y: 1
+        Z: 0
+      Pitch: 0.35
+      Yaw: 0.9
+      Name: Current View
+      Target Frame: <Fixed Frame>
+Window Geometry:
+  Width: 1100
+  Height: 760

@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+from webxr_tracking_ros2.visualization import main
+
+if __name__ == "__main__":
+    main()

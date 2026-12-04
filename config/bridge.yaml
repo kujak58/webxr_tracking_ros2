@@ -1,0 +1,17 @@
+webxr_tracking_ros2:
+  ros__parameters:
+    network:
+      mode: "local"  # local or tailscale
+      host: ""  # Advertised IP or DNS name. Empty selects LAN IP or MagicDNS.
+      listen_host: ""  # Empty binds to 0.0.0.0 for Local or the Tailnet IPv4 for Tailscale.
+      port: 8012
+    cert_file: ""  # Empty uses the certificate for the selected mode in ~/.config/webxr_tracking_ros2/.
+    key_file: ""
+    qr_code: true
+    topic_namespace: "/xr"
+    frame_id: "webxr"
+    qos_reliability: "best_effort"
+    qos_depth: 5
+    stream_fps: 30
+    tracking_timeout_sec: 0.5
+    input_mode: "both"  # both, hands, controllers
