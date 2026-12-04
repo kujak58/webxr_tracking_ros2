@@ -9,7 +9,8 @@ webxr_tracking_ros2:
     key_file: ""
     qr_code: true
     topic_namespace: "/xr"
-    frame_id: "webxr"
+    raw: false
+    frame_id: ""  # Automatic: xr_origin in ROS coordinates, webxr in raw mode.
     qos_reliability: "best_effort"
     qos_depth: 5
     stream_fps: 30

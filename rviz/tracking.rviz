@@ -40,7 +40,7 @@ Visualization Manager:
   Enabled: true
   Global Options:
     Background Color: 30; 32; 37
-    Fixed Frame: webxr
+    Fixed Frame: xr_origin
     Frame Rate: 30
   Name: root
   Tools:
@@ -52,8 +52,8 @@ Visualization Manager:
       Distance: 2.2
       Focal Point:
         X: 0
-        Y: 1
-        Z: 0
+        Y: 0
+        Z: 1
       Pitch: 0.35
       Yaw: 0.9
       Name: Current View

@@ -117,7 +117,8 @@ ros2 launch webxr_tracking_ros2 tracking.launch.py network:=tailscale
 | `key_file` | 空 | PEM 秘密鍵。空の場合は同じディレクトリの `server.key` または `tailscale.key` | `key_file` |
 | `qr_code` | `true` | `false` で端末の QR コード表示を無効化 | |
 | `topic_namespace` | `/xr` | Topic の接頭辞 | |
-| `frame_id` | `webxr` | Header の基準フレーム名 | |
+| `raw` | `false` | `true` で従来の WebXR 座標を出力 | `raw` |
+| `frame_id` | 空 | 空の場合は通常モードの `xr_origin`、raw の `webxr` を使用 | |
 | `qos_reliability` | `best_effort` | データ Topic は `best_effort` または `reliable` | |
 | `qos_depth` | `5` | データ Topic の Keep Last 深さ | |
 | `stream_fps` | `30` | Vuer 各コンポーネントの目標送信頻度 (1–120 Hz) | `stream_fps` |
@@ -169,7 +170,20 @@ ros2 topic hz /xr/left/hand_joints
 
 ### 座標系と時刻
 
-姿勢は Vuer による WebXR の床基準 `local-floor` の値です。右手系で +X は右、+Y は上、初期の正面は −Z、位置はメートルです。原点や方位は XR ランタイムが決め、リセンターや XR セッションの再開始で変わり得ます。`frame_id` はこの基準空間のラベルです。各姿勢の行列は column-major の4×4で、平行移動は添字12〜14、回転は左上3×3から単位 Quaternion（ROS の XYZW）に変換します。手の各関節は同じ基準空間にあり、手首相対化、軸変換、動作スケーリングは利用側で行います。 [WebXR の座標系](https://www.w3.org/TR/webxr/#coordinate-system) · [ローカル床基準空間](https://www.w3.org/TR/webxr/#local-floor-reference-space)
+HMD、両手の全関節、コントローラの姿勢は WebXR の床基準 `local-floor` から取得します。原点や方位は XR ランタイムが決め、リセンターや XR セッションの再開始で変わり得ます。どちらのモードも右手系で、位置はメートル単位です。 [WebXR の座標系](https://www.w3.org/TR/webxr/#coordinate-system) · [ローカル床基準空間](https://www.w3.org/TR/webxr/#local-floor-reference-space)
+
+| モード | 既定の `frame_id` | 軸の向き |
+| --- | --- | --- |
+| 通常 | `xr_origin` | +X が前、+Y が左、+Z が上（ROS REP-103） |
+| raw | `webxr` | +X が右、+Y が上、−Z が前（従来の WebXR 座標） |
+
+Vuer の4×4行列は column-major で、平行移動は添字12〜14です。回転は左上3×3から単位クォータニオン（XYZW）に変換します。通常モードでは位置を `(-z, -x, y)`、クォータニオンを `(-qz, -qx, qy, qw)` に変換します。姿勢は基準座標系と入力機器・関節のローカル軸の両方を同じ規約にそろえます。Joy の軸とボタンの値はコントローラの入力規約を維持します。実機の `base_link` と結び付ける場合は、設置位置と方位を TF で与えます。 [ROS REP-103](https://github.com/ros-infrastructure/rep/blob/master/rep-0103.rst#axis-orientation)
+
+```bash
+# 従来の WebXR 座標を使う場合
+ros2 launch webxr_tracking_ros2 tracking.launch.py raw:=true
+ros2 run webxr_tracking_ros2 bridge --raw
+```
 
 `header.stamp` は Vuer イベントをブリッジが処理した時点の ROS クロックです。1イベント内の左右・関節・ボタンには同じ値を使います。Vuer 0.2.0 のクライアント時刻は HMD がミリ秒、手とコントローラは秒で、ROS との時計同期もないためサンプル時刻には使いません。無効判定の経過時間はホストの単調クロックで測ります。
 
@@ -199,7 +213,7 @@ WebXR の標準順序を左右とも維持します。 [WebXR Hand Input の XRH
 ros2 launch webxr_tracking_ros2 visualize.launch.py
 ```
 
-ブリッジと同じ ROS ドメインで起動します。HMD を箱、両手を掌の面・関節・骨格、コントローラを軸で表示します。マーカーノードは `/xr/markers` に標準の `visualization_msgs/msg/MarkerArray` を送り、HMD や手の追跡が無効になれば該当のマーカーを消します。既定の Fixed Frame は `webxr` です。
+ブリッジと同じ ROS ドメインで起動します。HMD を箱、両手を掌の面・関節・骨格、コントローラを軸で表示します。マーカーノードは `/xr/markers` に標準の `visualization_msgs/msg/MarkerArray` を送り、HMD や手の追跡が無効になれば該当のマーカーを消します。既定の Fixed Frame は `xr_origin` です。ブリッジを raw で起動した場合は `visualize.launch.py raw:=true` を使います。ブリッジの `frame_id` を指定した場合は、可視化にも同じ値を渡します。
 
 ヘッドレス環境では `rviz:=false` を付けるとマーカーノードだけが起動します。ブリッジの Topic 接頭辞を変更した場合は `topic_namespace:=/your_namespace` を渡し、RViz の Topic も合わせます。RViz 自体の描画レートは **Global Options → Frame Rate** で設定します。
 

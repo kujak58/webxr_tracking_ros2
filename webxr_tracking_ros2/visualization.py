@@ -43,8 +43,9 @@ def make_marker(header, name, marker_id, marker_type, size, color):
     return marker
 
 
-def head_markers(message):
-    box = make_marker(message.header, "head", 0, Marker.CUBE, (0.19, 0.10, 0.10), (0.76, 0.83, 0.94, 1.0))
+def head_markers(message, raw):
+    size = (0.19, 0.10, 0.10) if raw else (0.10, 0.19, 0.10)
+    box = make_marker(message.header, "head", 0, Marker.CUBE, size, (0.76, 0.83, 0.94, 1.0))
     box.pose = message.pose
     return [box]
 
@@ -65,6 +66,7 @@ class TrackingMarkers(Node):
     def __init__(self):
         super().__init__("webxr_tracking_markers")
         namespace = self.declare_parameter("topic_namespace", "/xr").value
+        self.raw = self.declare_parameter("raw", False).value
         prefix = namespace.rstrip("/") + "/" if namespace else ""
         self.publisher = self.create_publisher(MarkerArray, f"{prefix}markers", 10)
         self.valid = {}
@@ -101,7 +103,7 @@ class TrackingMarkers(Node):
             self.clear_markers(name)
 
     def publish_pose(self, name, message):
-        markers = head_markers(message) if name == "head" else hand_markers(name, message)
+        markers = head_markers(message, self.raw) if name == "head" else hand_markers(name, message)
         self.publisher.publish(MarkerArray(markers=markers))
         self.visible[name] = markers
 

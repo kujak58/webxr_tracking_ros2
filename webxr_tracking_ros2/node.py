@@ -1,7 +1,9 @@
 """ament_python entry point and ROS message publishers."""
 
+import argparse
 import asyncio
 import logging
+import sys
 from math import isfinite
 
 import rclpy
@@ -9,17 +11,22 @@ from geometry_msgs.msg import Pose, PoseArray, PoseStamped
 from rcl_interfaces.msg import ParameterDescriptor
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
+from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
+from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import Joy
 from std_msgs.msg import Bool, Header
 
+from .coordinates import default_frame_id, to_rep103
 from .network import resolve_network, tls_context
 from .server import make_server, serve
 from .tracking import MASKS, VALIDITY, Tracking
 
 
-def ros_pose(sample):
+def ros_pose(sample, raw):
+    if not raw:
+        sample = to_rep103(sample)
     pose = Pose()
     pose.position.x, pose.position.y, pose.position.z = sample.position
     pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w = sample.quaternion
@@ -27,8 +34,9 @@ def ros_pose(sample):
 
 
 class Bridge(Node):
-    def __init__(self):
-        super().__init__("webxr_tracking_ros2")
+    def __init__(self, *, raw_requested=False):
+        overrides = [Parameter("raw", value=True)] if raw_requested else []
+        super().__init__("webxr_tracking_ros2", parameter_overrides=overrides)
 
     def configure(self):
         defaults = {
@@ -40,7 +48,8 @@ class Bridge(Node):
             "key_file": "",
             "qr_code": True,
             "topic_namespace": "/xr",
-            "frame_id": "webxr",
+            "raw": False,
+            "frame_id": "",
             "qos_reliability": "best_effort",
             "qos_depth": 5,
             "stream_fps": 30,
@@ -58,9 +67,10 @@ class Bridge(Node):
             raise ValueError("Expected stream_fps 1..120 and qos_depth 1..1000")
         if not isfinite(timeout) or timeout <= 0:
             raise ValueError("tracking_timeout_sec must be finite and positive")
-        self.frame_id = settings["frame_id"]
-        if not self.frame_id or self.frame_id.startswith("/") or any(c.isspace() for c in self.frame_id):
-            raise ValueError("frame_id must be nonempty, without whitespace or a leading slash")
+        self.raw = settings["raw"]
+        self.frame_id = settings["frame_id"] or default_frame_id(self.raw)
+        if self.frame_id.startswith("/") or any(c.isspace() for c in self.frame_id):
+            raise ValueError("frame_id must be without whitespace or a leading slash")
         if settings["input_mode"] not in ("both", "hands", "controllers"):
             raise ValueError("input_mode must be both, hands or controllers")
         reliability = {
@@ -106,9 +116,9 @@ class Bridge(Node):
         header = Header(stamp=stamp, frame_id=self.frame_id)
         msg_type = self.msg_types[topic]
         if msg_type is PoseStamped:
-            message = PoseStamped(header=header, pose=ros_pose(sample))
+            message = PoseStamped(header=header, pose=ros_pose(sample, self.raw))
         elif msg_type is PoseArray:
-            message = PoseArray(header=header, poses=[ros_pose(pose) for pose in sample])
+            message = PoseArray(header=header, poses=[ros_pose(pose, self.raw) for pose in sample])
         else:
             message = Joy(header=header, axes=list(sample.axes), buttons=list(sample.buttons))
         self.data_publishers[topic].publish(message)
@@ -118,12 +128,16 @@ class Bridge(Node):
 
 
 def main(args=None):
+    argv = sys.argv if args is None else [sys.argv[0], *args]
+    parser = argparse.ArgumentParser(description="Publish WebXR tracking in ROS coordinates.")
+    parser.add_argument("--raw", action="store_true", help="Publish the original WebXR axes.")
+    options = parser.parse_args(remove_ros_args(args=argv)[1:])
     logging.basicConfig(level=logging.INFO)
-    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    rclpy.init(args=argv, signal_handler_options=SignalHandlerOptions.NO)
     executor = SingleThreadedExecutor()
     node = None
     try:
-        node = Bridge()
+        node = Bridge(raw_requested=options.raw)
         settings = node.configure()
         network = resolve_network(
             settings["network.mode"], settings["network.host"], settings["network.port"],

@@ -24,6 +24,9 @@ def launch_tracking(context):
         value = LaunchConfiguration(name).perform(context)
         if value:
             overrides[parameter] = int(value) if name in ("port", "stream_fps") else value
+    raw = LaunchConfiguration("raw").perform(context)
+    if raw:
+        overrides["raw"] = raw == "true"
     return [Node(
         package="webxr_tracking_ros2",
         executable="bridge",
@@ -37,6 +40,10 @@ def generate_launch_description():
     share = Path(get_package_share_directory("webxr_tracking_ros2"))
     return LaunchDescription([
         DeclareLaunchArgument("config_file", default_value=str(share / "config" / "bridge.yaml")),
+        DeclareLaunchArgument(
+            "raw", default_value="", choices=["", "true", "false"],
+            description="Publish original WebXR axes when true; otherwise use the YAML setting.",
+        ),
         *(DeclareLaunchArgument(name, default_value="", description=description)
           for name, (_, description) in ARGUMENTS.items()),
         OpaqueFunction(function=launch_tracking),
