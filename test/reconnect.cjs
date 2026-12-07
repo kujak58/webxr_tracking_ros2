@@ -1,5 +1,5 @@
-// The page reloads when the bridge comes back and Vuer has not reconnected,
-// and does nothing when Vuer reconnects by itself.
+// The page reloads when the bridge comes back, and does nothing when Vuer
+// has reconnected by itself.
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
@@ -44,45 +44,28 @@ function page() {
 }
 
 (async () => {
-    // The bridge restarts and Vuer has given up: reload once the bridge answers.
+    // The bridge restarts: no reload while it is down, reload once it answers.
     let p = page();
     p.connect().close();
     assert.ok(p.tick, "closing the socket starts polling");
-    await p.poll(2000);
-    await p.poll(4000);
+    await p.poll(500);
+    await p.poll(1000);
     assert.equal(p.reloads, 0, "no reload while the bridge is down");
     p.up = true;
-    await p.poll(6000);
-    await p.poll(8000);
-    assert.equal(p.reloads, 0, "Vuer gets RECONNECT_GRACE_MS to reconnect by itself");
-    await p.poll(10000);
+    await p.poll(1500);
     assert.equal(p.reloads, 1);
     assert.ok(p.cleared);
 
-    // Vuer reconnects by itself: no reload, polling stops.
+    // Vuer reconnects by itself first: no reload, polling stops.
     p = page();
     p.connect().close();
-    p.up = true;
-    await p.poll(2000);
+    await p.poll(500);
     p.connect();
-    await p.poll(4000);
-    await p.poll(6000);
+    p.up = true;
+    await p.poll(1000);
+    await p.poll(1500);
     assert.equal(p.reloads, 0);
     assert.ok(p.cleared);
     assert.equal(p.polls, 1, "no more polls after Vuer reconnected");
-
-    // The bridge comes back only briefly: the grace starts over.
-    p = page();
-    p.connect().close();
-    p.up = true;
-    await p.poll(2000);
-    p.up = false;
-    await p.poll(4000);
-    p.up = true;
-    await p.poll(6000);
-    await p.poll(8000);
-    assert.equal(p.reloads, 0);
-    await p.poll(9000);
-    assert.equal(p.reloads, 1);
     console.log("reconnect: ok");
 })().catch(error => { console.error(error); process.exitCode = 1; });

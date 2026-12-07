@@ -87,12 +87,11 @@
         return send.call(this, data);
     };
 
-    // Vuer retries 5 times over about 30 s and then gives up, and a restarted
-    // bridge may take longer. Once the socket closes, poll the bridge; when it
-    // answers and Vuer has not reconnected within RECONNECT_GRACE_MS, reload.
-    // A reload also ends a running XR session: press Start again.
-    const RECONNECT_POLL_MS = 2000;
-    const RECONNECT_GRACE_MS = 3000;
+    // Vuer retries 5 times over about 30 s with growing gaps, and then gives
+    // up. Once the socket closes, poll the bridge and reload as soon as it
+    // answers, unless Vuer has reconnected by then. A reload also ends a
+    // running XR session: press Start again.
+    const RECONNECT_POLL_MS = 500;
     let watching = false;
 
     function watchReconnect(closed) {
@@ -100,7 +99,6 @@
         watching = true;
         display?.setMessage("Lost the bridge. Waiting for it to come back…");
         let busy = false;
-        let backSince;
         const timer = setInterval(async () => {
             if (busy) return;
             if (socket !== closed && socket?.readyState === WebSocket.OPEN) {
@@ -117,12 +115,7 @@
                 up = false;
             }
             busy = false;
-            if (!up) {
-                backSince = undefined;
-                return;
-            }
-            backSince ??= performance.now();
-            if (performance.now() - backSince >= RECONNECT_GRACE_MS) {
+            if (up) {
                 clearInterval(timer);
                 location.reload();
             }
