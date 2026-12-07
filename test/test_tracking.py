@@ -15,6 +15,8 @@ CONTROLLER = {
     "touchpadValue": [-0.2, 0.3], "thumbstickValue": [0.9, -0.8],
 }
 GESTURES = {"pinch": True, "squeeze": False, "pinchValue": 0.008, "squeezeValue": 0.09}
+# 25 joints 1 cm apart along x
+HAND = [v for i in range(25) for v in (*IDENTITY[:12], 0.01 * i, 0, 0, 1)]
 
 
 @pytest.mark.parametrize("axis,angle", [(2, pi / 2), (0, pi), (1, pi), (2, pi)])
@@ -49,6 +51,13 @@ def test_complete_hand_preserves_joint_order():
     assert hand_poses(frame[16:]) is None
     frame[24 * 16] = None
     assert hand_poses(frame) is None
+
+
+def test_hand_with_every_joint_at_one_pose_is_no_hand():
+    # What Quest Browser sends while the hand is out of view
+    out_of_view = [*IDENTITY[:12], 0, 1.0286, 0, 1] * 25
+    assert hand_poses(out_of_view) is None
+    assert hand_poses(HAND) is not None
 
 
 def test_input_mapping_preserves_vuer_states_and_axes():
@@ -103,7 +112,7 @@ def test_partial_hands_timeouts_and_reconnect(bridge):
     state.connect("quest")
     state.receive("quest", STATUS_EVENT, None, 2 | 4, 0.0, None)
     state.receive("quest", "HAND_MOVE", HANDS_KEY, {
-        "left": IDENTITY * 25, "leftState": GESTURES, "right": IDENTITY * 24,
+        "left": HAND, "leftState": GESTURES, "right": HAND[16:],
     }, 0.1, None)
     assert len(output[0][1]) == 25
     assert status["left/hand_valid"] and status["left/hand_gestures_valid"]
@@ -111,12 +120,12 @@ def test_partial_hands_timeouts_and_reconnect(bridge):
     state.receive("quest", STATUS_EVENT, None, 2, 0.4, None)
     state.expire(0.7)
     assert status["connected"] and not status["left/tracking_valid"]
-    state.receive("quest", "HAND_MOVE", HANDS_KEY, {"left": IDENTITY * 25}, 0.8, None)
+    state.receive("quest", "HAND_MOVE", HANDS_KEY, {"left": HAND}, 0.8, None)
     assert status["left/hand_valid"]
     state.expire(0.95)
     assert not status["left/hand_valid"]
     state.receive("quest", STATUS_EVENT, None, 2, 1.0, None)
-    state.receive("quest", "HAND_MOVE", "unrelated", {"left": IDENTITY * 25}, 1.1, None)
+    state.receive("quest", "HAND_MOVE", "unrelated", {"left": HAND}, 1.1, None)
     assert not status["left/hand_valid"]
     state.disconnect("other")
     assert status["connected"]
@@ -124,7 +133,7 @@ def test_partial_hands_timeouts_and_reconnect(bridge):
     assert not any(status.values())
     assert state.connect("reconnected")
     state.receive("quest", STATUS_EVENT, None, 2, 1.2, None)
-    state.receive("reconnected", "HAND_MOVE", HANDS_KEY, {"left": IDENTITY * 25}, 1.3, None)
+    state.receive("reconnected", "HAND_MOVE", HANDS_KEY, {"left": HAND}, 1.3, None)
     assert not status["left/hand_valid"]
 
 

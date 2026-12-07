@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from math import isclose, isfinite, sqrt
+from math import dist, isclose, isfinite, sqrt
 
 SIDES = ("left", "right")
 JOINT_COUNT = 25
@@ -10,6 +10,7 @@ HEAD_KEY = "xr-head"
 HANDS_KEY = "xr-hands"
 CONTROLLERS_KEY = "xr-controllers"
 STATUS_EVENT = "XR_TRACKING_STATUS"
+COLLAPSED_HAND_M = 1e-6  # every joint this close to the wrist: no hand
 
 
 @dataclass(frozen=True)
@@ -77,7 +78,14 @@ def hand_poses(value):
     if not isinstance(value, (list, tuple)) or len(value) != JOINT_COUNT * 16:
         return None
     poses = tuple(matrix_pose(value[i:i + 16]) for i in range(0, len(value), 16))
-    return poses if None not in poses else None
+    if None in poses:
+        return None
+    # While a hand is out of view, Quest Browser keeps reporting it with every
+    # joint at one pose. That is no hand.
+    wrist = poses[0].position
+    if all(dist(pose.position, wrist) < COLLAPSED_HAND_M for pose in poses):
+        return None
+    return poses
 
 
 def controller_joy(state):
