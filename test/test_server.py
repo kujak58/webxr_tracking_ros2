@@ -58,8 +58,8 @@ asyncio.run(serve(app, network, tls, qr_code=True))
                         assert response.status == 200
                         page = await response.text()
                         assert 'src="/tracking-status.js"' in page
-                        assert "パススルー</button>" in page
-                        assert "ブラウザ表示</button>" in page
+                        assert "スタート</button>" in page
+                        assert "ブラウザ表示" not in page
                     break
                 except OSError:
                     await asyncio.sleep(0.05)

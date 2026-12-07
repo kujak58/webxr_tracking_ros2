@@ -39,11 +39,6 @@
     cursor: pointer;
 }
 
-#webxr-display button[aria-pressed="true"] {
-    border-color: #abbcfb;
-    background: #344477;
-}
-
 #webxr-display button:disabled {
     opacity: .6;
     cursor: default;
@@ -55,8 +50,4 @@
     border-radius: .5rem;
     background: #171923;
     color: #f5f6fb;
-}
-
-#webxr-display:xr-overlay #webxr-passthrough {
-    display: none;
 }

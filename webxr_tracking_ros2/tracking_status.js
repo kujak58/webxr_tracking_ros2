@@ -12,9 +12,7 @@
     if (!wsUrl || !xr) return;
 
     function setupDisplay() {
-        const overlay = document.getElementById("webxr-display");
-        const passthrough = document.getElementById("webxr-passthrough");
-        const browser = document.getElementById("webxr-browser");
+        const start = document.getElementById("webxr-start");
         const status = document.getElementById("webxr-display-status");
         const vuerRoot = document.getElementById("root");
         let nativeButton;
@@ -23,10 +21,7 @@
         let opening = false;
 
         function update() {
-            passthrough.disabled = !available || !nativeButton?.isConnected || opening || !!session;
-            passthrough.setAttribute("aria-pressed", String(!!session));
-            browser.setAttribute("aria-pressed", String(!session));
-            browser.disabled = opening;
+            start.disabled = !available || !nativeButton?.isConnected || opening || !!session;
         }
 
         function setMessage(message) {
@@ -48,16 +43,9 @@
 
         new MutationObserver(findNativeButton).observe(vuerRoot, {childList: true, subtree: true});
         findNativeButton();
-        passthrough.addEventListener("click", () => nativeButton?.click());
-        browser.addEventListener("click", async () => {
-            try {
-                if (session) await session.end();
-                setMessage("");
-            } catch {
-                setMessage("パススルーを終了できませんでした。");
-            }
-        });
-        overlay.querySelector("nav").addEventListener("beforexrselect", event => event.preventDefault());
+        // The session ends from the Quest system menu: Quest Browser shows no
+        // DOM overlay in immersive-ar, so a page button could not be reached.
+        start.addEventListener("click", () => nativeButton?.click());
 
         Promise.resolve(xr?.isSessionSupported("immersive-ar")).then(supported => {
             available = Boolean(supported);
@@ -66,7 +54,6 @@
         }).catch(() => setMessage("パススルーの対応状況を取得できませんでした。"));
 
         return {
-            overlay,
             setMessage,
             setOpening(value) {
                 opening = value;
@@ -193,9 +180,6 @@
         if (mode !== "immersive-ar") return requestSession.call(this, mode, options);
 
         if (display) {
-            const optionalFeatures = new Set(options?.optionalFeatures);
-            if (!options?.requiredFeatures?.includes("dom-overlay")) optionalFeatures.add("dom-overlay");
-            options = {...options, optionalFeatures: [...optionalFeatures], domOverlay: {root: display.overlay}};
             display.setMessage("");
             display.setOpening(true);
         }

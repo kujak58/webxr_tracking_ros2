@@ -18,9 +18,8 @@ LOGGER = logging.getLogger(__name__)
 
 DISPLAY_CONTROLS = """
 <div id="webxr-display">
-  <nav aria-label="表示モード">
-    <button id="webxr-passthrough" type="button" aria-pressed="false" disabled>パススルー</button>
-    <button id="webxr-browser" type="button" aria-pressed="true">ブラウザ表示</button>
+  <nav aria-label="XR">
+    <button id="webxr-start" type="button" disabled>スタート</button>
   </nav>
   <p id="webxr-display-status" role="status" hidden></p>
 </div>
