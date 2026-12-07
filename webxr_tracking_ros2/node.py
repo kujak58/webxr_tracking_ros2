@@ -16,9 +16,10 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
 from sensor_msgs.msg import Joy
-from std_msgs.msg import Bool, Header
+from std_msgs.msg import Bool, Header, String
 
 from .coordinates import default_frame_id, to_rep103
+from .message import XrMessage
 from .network import resolve_network, tls_context
 from .server import make_server, serve
 from .tracking import MASKS, VALIDITY, Tracking
@@ -107,6 +108,11 @@ class Bridge(Node):
             topic: self.create_publisher(Bool, f"{prefix}{separator}{topic}", status_qos)
             for topic in topics
         }
+        # Latched like the status topics: the current text reaches a late bridge.
+        self.message = XrMessage()
+        self.create_subscription(
+            String, f"{prefix}{separator}message", lambda msg: self.message.set(msg.data), status_qos,
+        )
         self.tracking = Tracking(
             timeout, self.publish_data, self.publish_status, sample_interval=1.0 / fps,
         )
@@ -148,7 +154,7 @@ def main(args=None):
         app = make_server(
             network=network, fps=settings["stream_fps"], input_mode=settings["input_mode"],
             tracking=node.tracking, clock=lambda: node.get_clock().now().to_msg(),
-            poll_ros=lambda: executor.spin_once(timeout_sec=0),
+            poll_ros=lambda: executor.spin_once(timeout_sec=0), message=node.message,
         )
         asyncio.run(serve(app, network, tls, settings["qr_code"]))
     except KeyboardInterrupt:

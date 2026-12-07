@@ -10,11 +10,16 @@ from time import monotonic
 import qrcode
 from aiohttp import web
 from vuer import Vuer
-from vuer.schemas import Hands, Head, MotionControllers, Scene
+from vuer.schemas import Billboard, Hands, Head, MotionControllers, Scene, Text
 
 from .events import CONTROLLERS_KEY, HANDS_KEY, HEAD_KEY, STATUS_EVENT
+from .message import XrMessage, ahead_of, should_move
 
 LOGGER = logging.getLogger(__name__)
+MESSAGE_KEY = "xr-message"
+MESSAGE_PERIOD = 0.1  # s between checks of the text and the head
+# troika-three-text, behind Vuer's Text, resolves its fonts here.
+FONT_RESOLVER = "https://cdn.jsdelivr.net/gh/lojjic/unicode-font-resolver@v1.0.1/packages/data/"
 
 DISPLAY_CONTROLS = """
 <div id="webxr-display">
@@ -57,7 +62,38 @@ def print_connection(network, qr_code):
         print(flush=True)
 
 
-def make_server(*, network, fps, input_mode, tracking, clock, poll_ros=lambda: None):
+def message_element(text, position):
+    return Billboard(
+        Text(
+            text, fontSize=0.045, color="white", outlineWidth=0.004, outlineColor="black",
+            maxWidth=0.8, textAlign="center", anchorX="center", anchorY="middle",
+        ),
+        key=MESSAGE_KEY, position=list(position),
+    )
+
+
+async def show_messages(session, message, head):
+    """Keep ``message`` in front of the user: follow its text, and the head lazily."""
+    revision, position = None, None
+    while True:
+        if not message.text:
+            if position is not None:
+                session.remove @ MESSAGE_KEY
+            revision, position = message.revision, None
+        else:
+            pose = head()
+            # Without a head pose, a shown text stays where it is.
+            target = ahead_of(pose) if pose is not None or position is None else None
+            moved = target is not None and should_move(position, target)
+            if moved:
+                position = target
+            if position is not None and (moved or revision != message.revision):
+                session.upsert @ message_element(message.text, position)
+                revision = message.revision
+        await asyncio.sleep(MESSAGE_PERIOD)
+
+
+def make_server(*, network, fps, input_mode, tracking, clock, poll_ros=lambda: None, message=None):
     app = TrackingVuer(
         host=network.listen_host, port=network.port, cors=network.origin,
         workspace=".", auth=False, free_port=False,
@@ -76,12 +112,14 @@ def make_server(*, network, fps, input_mode, tracking, clock, poll_ros=lambda: N
     display_style = package.joinpath("tracking_display.css").read_text(encoding="utf-8")
     assets = (app.client_root / "assets").resolve()
     sockets = set()
+    message = message or XrMessage()
 
-    # Allow stock WebXR input models while blocking the starter MuJoCo script.
+    # Allow stock WebXR input models and Text's fonts while blocking the starter
+    # MuJoCo script. Text's font worker loads its code from blob: URLs.
     csp = (
-        "script-src 'self' 'wasm-unsafe-eval'; "
+        "script-src 'self' 'wasm-unsafe-eval' blob:; "
         f"connect-src 'self' data: blob: {network.websocket} "
-        "https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0/dist/profiles/"
+        f"https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0/dist/profiles/ {FONT_RESOLVER}"
     )
 
     async def client_index(request):
@@ -152,7 +190,7 @@ def make_server(*, network, fps, input_mode, tracking, clock, poll_ros=lambda: N
                     key=CONTROLLERS_KEY, stream=True, fps=fps, left=True, right=True,
                 ))
             session.set @ Scene(bgChildren=components, frameloop="always")
-            await session.forever()
+            await show_messages(session, message, lambda: tracking.head)
         finally:
             tracking.disconnect(client)
             print("XR device: disconnected", flush=True)

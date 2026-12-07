@@ -57,6 +57,8 @@ asyncio.run(serve(app, network, tls, qr_code=True))
                     async with client.get(url, ssl=context) as response:
                         assert response.status == 200
                         page = await response.text()
+                        policy = response.headers["Content-Security-Policy"]
+                        assert "unicode-font-resolver" in policy and "mujoco" not in policy
                         assert 'src="/tracking-status.js"' in page
                         assert "スタート</button>" in page
                         assert "ブラウザ表示" not in page

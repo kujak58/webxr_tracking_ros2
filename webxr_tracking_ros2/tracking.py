@@ -36,7 +36,13 @@ class Tracking:
         self.mask = 0
         self.last_sample = {}
         self.validity = {}
+        self._head = None
         self._update_validity()
+
+    @property
+    def head(self):
+        """The latest head pose in WebXR coordinates, None while not tracked."""
+        return self._head if "head/pose" in self.last_sample else None
 
     def connect(self, client):
         if self.client is not None:
@@ -98,7 +104,8 @@ class Tracking:
             self._set_mask(mask)
         elif (event, key) == ("HEAD_MOVE", HEAD_KEY):
             frame = value if isinstance(value, Mapping) else {}
-            self._sample("head/pose", matrix_pose(frame.get("matrix")), received, stamp)
+            self._head = matrix_pose(frame.get("matrix"))
+            self._sample("head/pose", self._head, received, stamp)
         elif (event, key) in (("HAND_MOVE", HANDS_KEY), ("CONTROLLER_MOVE", CONTROLLERS_KEY)):
             frame = value if isinstance(value, Mapping) else {}
             hand = event == "HAND_MOVE"
