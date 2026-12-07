@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: MIT
  * Vuer 0.2.0 keeps the last head/controller matrices when a pose is lost.
  * Observe WebXR availability and send it on the existing Vuer socket.
+ * Reload the page when the bridge comes back after a restart.
  */
 (() => {
     const wsUrl = new URLSearchParams(location.search).get("ws");
@@ -79,9 +80,54 @@
         if (socket !== this && (this.url === endpoint || this.url.startsWith(endpoint + "?"))) {
             socket = this;
             lastMask = -1;
+            this.addEventListener("close", () => {
+                if (socket === this) watchReconnect(this);
+            });
         }
         return send.call(this, data);
     };
+
+    // Vuer retries 5 times over about 30 s and then gives up, and a restarted
+    // bridge may take longer. Once the socket closes, poll the bridge; when it
+    // answers and Vuer has not reconnected within RECONNECT_GRACE_MS, reload.
+    // A reload also ends a running XR session: press Start again.
+    const RECONNECT_POLL_MS = 2000;
+    const RECONNECT_GRACE_MS = 3000;
+    let watching = false;
+
+    function watchReconnect(closed) {
+        if (watching) return;
+        watching = true;
+        display?.setMessage("ブリッジとの接続が切れました。再接続を待っています…");
+        let busy = false;
+        let backSince;
+        const timer = setInterval(async () => {
+            if (busy) return;
+            if (socket !== closed && socket?.readyState === WebSocket.OPEN) {
+                clearInterval(timer);
+                watching = false;
+                display?.setMessage("");
+                return;
+            }
+            busy = true;
+            let up = false;
+            try {
+                up = (await fetch("/tracking-status.js", {cache: "no-store"})).ok;
+            } catch {
+                up = false;
+            }
+            busy = false;
+            if (!up) {
+                backSince = undefined;
+                return;
+            }
+            backSince ??= performance.now();
+            if (performance.now() - backSince >= RECONNECT_GRACE_MS) {
+                clearInterval(timer);
+                location.reload();
+            }
+        }, RECONNECT_POLL_MS);
+    }
 
     // MessagePack {etype: "XR_TRACKING_STATUS", ts: float64, value: uint5}.
     const encoder = new TextEncoder();

@@ -131,3 +131,13 @@ def test_browser_observer_uses_the_existing_vuer_socket():
     events = [unpack_event(bytes.fromhex(line)) for line in result.stdout.splitlines()]
     assert all(event["etype"] == "XR_TRACKING_STATUS" and event["ts"] > 0 for event in events)
     assert [event["value"] for event in events] == [19, 19, 1, 0, 1, 0]
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="Node.js is optional for testing the browser observer")
+def test_page_reloads_when_the_bridge_comes_back():
+    test_path = Path(__file__).parent
+    observer = test_path.parent / "webxr_tracking_ros2" / "tracking_status.js"
+    result = subprocess.run(
+        ["node", test_path / "reconnect.cjs", observer], check=False, capture_output=True, text=True,
+    )
+    assert result.returncode == 0, result.stderr

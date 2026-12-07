@@ -22,6 +22,7 @@ class WebSocket {
     readyState = 1;
     bufferedAmount = 0;
     url = "wss://xr.example:8012/?protocol=2";
+    addEventListener() {}
     send(data) {
         if (data) process.stdout.write(Buffer.from(data).toString("hex") + "\n");
     }
