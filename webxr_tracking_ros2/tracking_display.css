@@ -8,10 +8,10 @@
     z-index: 1000;
     display: flex;
     flex-direction: column;
-    justify-content: end;
+    justify-content: center;
     align-items: center;
-    gap: .5rem;
-    padding: 0 1rem max(1rem, env(safe-area-inset-bottom));
+    gap: 1rem;
+    padding: 1rem;
     box-sizing: border-box;
     pointer-events: none;
     font: 1rem system-ui, sans-serif;
@@ -36,6 +36,14 @@
     background: #262936;
     color: #f5f6fb;
     font: inherit;
+}
+
+#webxr-display #webxr-start {
+    min-width: 12rem;
+    min-height: 5rem;
+    padding: 1rem 3rem;
+    font-size: 2rem;
+    font-weight: 600;
     cursor: pointer;
 }
 
@@ -45,7 +53,9 @@
 }
 
 #webxr-display-status {
+    max-width: 32rem;
     margin: 0;
+    text-align: center;
     padding: .5rem .75rem;
     border-radius: .5rem;
     background: #171923;
