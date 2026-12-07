@@ -60,7 +60,7 @@ asyncio.run(serve(app, network, tls, qr_code=True))
                         policy = response.headers["Content-Security-Policy"]
                         assert "unicode-font-resolver" in policy and "mujoco" not in policy
                         assert 'src="/tracking-status.js"' in page
-                        assert "スタート</button>" in page
+                        assert "Start</button>" in page
                         assert "ブラウザ表示" not in page
                     break
                 except OSError:

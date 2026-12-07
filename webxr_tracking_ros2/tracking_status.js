@@ -50,9 +50,9 @@
 
         Promise.resolve(xr?.isSessionSupported("immersive-ar")).then(supported => {
             available = Boolean(supported);
-            if (!available) setMessage("このブラウザではパススルーを利用できません。");
+            if (!available) setMessage("This browser does not support passthrough.");
             update();
-        }).catch(() => setMessage("パススルーの対応状況を取得できませんでした。"));
+        }).catch(() => setMessage("Could not check passthrough support."));
 
         return {
             setMessage,
@@ -98,7 +98,7 @@
     function watchReconnect(closed) {
         if (watching) return;
         watching = true;
-        display?.setMessage("ブリッジとの接続が切れました。再接続を待っています…");
+        display?.setMessage("Lost the bridge. Waiting for it to come back…");
         let busy = false;
         let backSince;
         const timer = setInterval(async () => {
@@ -235,7 +235,7 @@
             display?.setSession(session);
             return session;
         } catch (error) {
-            display?.setMessage("パススルーを開始できませんでした。");
+            display?.setMessage("Could not start passthrough.");
             throw error;
         } finally {
             display?.setOpening(false);

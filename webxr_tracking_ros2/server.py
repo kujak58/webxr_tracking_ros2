@@ -24,7 +24,7 @@ FONT_RESOLVER = "https://cdn.jsdelivr.net/gh/lojjic/unicode-font-resolver@v1.0.1
 DISPLAY_CONTROLS = """
 <div id="webxr-display">
   <nav aria-label="XR">
-    <button id="webxr-start" type="button" disabled>スタート</button>
+    <button id="webxr-start" type="button" disabled>Start</button>
   </nav>
   <p id="webxr-display-status" role="status" hidden></p>
 </div>
