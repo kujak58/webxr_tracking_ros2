@@ -52,7 +52,7 @@ class Bridge(Node):
             "frame_id": "",
             "qos_reliability": "best_effort",
             "qos_depth": 5,
-            "stream_fps": 30,
+            "stream_fps": 90,
             "tracking_timeout_sec": 0.5,
             "input_mode": "both",
         }
