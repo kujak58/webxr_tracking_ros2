@@ -27,6 +27,6 @@ setup(
     maintainer="Hideki Shimobayashi",
     maintainer_email="37392625+kujak58@users.noreply.github.com",
     description="Lightweight WebXR tracking for ROS 2, powered by Vuer.",
-    url="https://github.com/Partmaton/webxr_tracking_ros2",
+    url="https://github.com/kujak58/webxr_tracking_ros2",
     license="MIT",
 )

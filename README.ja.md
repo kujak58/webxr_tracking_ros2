@@ -46,7 +46,7 @@ Meta Quest などの VR ヘッドセットのブラウザで URL を開くと、
 sudo apt install python3-venv python3-colcon-common-extensions python3-rosdep openssl
 source /opt/ros/jazzy/setup.bash
 mkdir -p ~/xr_ws/src && cd ~/xr_ws
-git clone https://github.com/Partmaton/webxr_tracking_ros2.git src/webxr_tracking_ros2
+git clone https://github.com/kujak58/webxr_tracking_ros2.git src/webxr_tracking_ros2
 rosdep update   # rosdep を初めて使うときは、先に sudo rosdep init を 1 回
 rosdep install --from-paths src --ignore-src -r -y --rosdistro jazzy
 /usr/bin/python3 -m venv --system-site-packages .venv
