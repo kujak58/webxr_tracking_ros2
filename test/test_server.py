@@ -60,7 +60,7 @@ asyncio.run(serve(app, network, tls, qr_code=True))
                         policy = response.headers["Content-Security-Policy"]
                         assert "unicode-font-resolver" in policy and "mujoco" not in policy
                         assert 'src="/tracking-status.js"' in page
-                        assert "Start</button>" in page
+                        assert "Tele-Operation</button>" in page
                         assert "ブラウザ表示" not in page
                     break
                 except OSError:
@@ -134,7 +134,7 @@ def test_browser_observer_uses_the_existing_vuer_socket():
     assert all(event["ts"] > 0 for event in events)
     status = [event["value"] for event in events if event["etype"] == "XR_TRACKING_STATUS"]
     assert status == [19, 19, 1, 0, 1, 0]
-    # Start (no Sim): the session start and its end both say Sim is off.
+    # Tele-Operation (no Sim): the session start and its end both say Sim is off.
     assert [event["value"] for event in events if event["etype"] == "XR_SIM_MODE"] == [0, 0]
     assert len(status) + 2 == len(events)
 

@@ -289,7 +289,7 @@ def test_server_offers_sim_and_ends_the_session_from_the_back_button(tmp_path):
             base = f"http://127.0.0.1:{server.port}"
             async with client.get(f"{base}/", params={"ws": network.websocket}) as response:
                 page = await response.text()
-                assert "Start</button>" in page and "webxr-sim" not in page
+                assert "Tele-Operation</button>" in page and "webxr-sim" not in page
             async with client.get(f"{base}/sim/robot.urdf") as response:
                 assert response.status == 404
 
@@ -309,7 +309,7 @@ def test_page_sim_button_and_end_request():
     assert result.returncode == 0, result.stderr
     sent = [unpack_event(bytes.fromhex(line)) for line in result.stdout.splitlines()]
     modes = [event["value"] for event in sent if event["etype"] == MODE_EVENT]
-    # Sim click, session start, Back's end; Start click, session start, end.
+    # Sim click, session start, Back's end; Tele-Operation click, session start, end.
     assert modes == [1, 1, 0, 0, 0, 0]
 
 

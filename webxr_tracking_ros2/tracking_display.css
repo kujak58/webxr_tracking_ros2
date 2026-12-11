@@ -38,12 +38,28 @@
     font: inherit;
 }
 
-#webxr-display #webxr-start,
-#webxr-display #webxr-sim {
+#webxr-display #webxr-start {
     min-width: 12rem;
     min-height: 5rem;
     padding: 1rem 3rem;
     font-size: 2rem;
+    font-weight: 600;
+    cursor: pointer;
+}
+
+/* Sim is a side tool: away from Tele-Operation, at the right edge. */
+#webxr-display #webxr-sim-nav {
+    position: fixed;
+    right: 1rem;
+    top: 50%;
+    transform: translateY(-50%);
+}
+
+#webxr-display #webxr-sim {
+    min-width: 6rem;
+    min-height: 3.5rem;
+    padding: .6rem 1.5rem;
+    font-size: 1.25rem;
     font-weight: 600;
     cursor: pointer;
 }

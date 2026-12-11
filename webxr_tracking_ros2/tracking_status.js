@@ -109,7 +109,7 @@
     // Vuer retries 5 times over about 30 s with growing gaps, and then gives
     // up. Once the socket closes, poll the bridge and reload as soon as it
     // answers, unless Vuer has reconnected by then. A reload also ends a
-    // running XR session: press Start again.
+    // running XR session: press Tele-Operation again.
     const RECONNECT_POLL_MS = 500;
     let watching = false;
 

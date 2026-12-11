@@ -33,15 +33,19 @@ SIM_QUEUE_LIMIT = 2
 # troika-three-text, behind Vuer's Text, resolves its fonts here.
 FONT_RESOLVER = "https://cdn.jsdelivr.net/gh/lojjic/unicode-font-resolver@v1.0.1/packages/data/"
 
+# Tele-Operation (tracking only) is the main button; Sim sits apart at the right edge.
 DISPLAY_CONTROLS = """
 <div id="webxr-display">
   <nav aria-label="XR">
-    <button id="webxr-start" type="button" disabled>Start</button>{sim_button}
-  </nav>
+    <button id="webxr-start" type="button" disabled>Tele-Operation</button>
+  </nav>{sim_button}
   <p id="webxr-display-status" role="status" hidden></p>
 </div>
 """
-SIM_BUTTON = '\n    <button id="webxr-sim" type="button" disabled>Sim</button>'
+SIM_BUTTON = """
+  <nav id="webxr-sim-nav" aria-label="Sim">
+    <button id="webxr-sim" type="button" disabled>Sim</button>
+  </nav>"""
 
 
 class TrackingVuer(Vuer):
