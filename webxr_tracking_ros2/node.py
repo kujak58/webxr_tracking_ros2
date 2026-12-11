@@ -9,10 +9,11 @@ from time import monotonic
 
 import rclpy
 from geometry_msgs.msg import Pose, PoseArray, PoseStamped
-from rcl_interfaces.msg import ParameterDescriptor
+from rcl_interfaces.msg import ParameterDescriptor, ParameterType
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
-from rclpy.parameter import Parameter
+from rclpy.parameter import Parameter, parameter_value_to_python
+from rclpy.parameter_client import AsyncParameterClient
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
@@ -22,6 +23,7 @@ from std_msgs.msg import Bool, Header, String
 from .coordinates import default_frame_id, to_rep103
 from .message import XrMessage
 from .network import resolve_network, tls_context
+from .panel import ParameterPanel, load_panel
 from .server import make_server, serve
 from .sim import SimRobot, SimSettings
 from .tracking import MASKS, VALIDITY, Tracking
@@ -29,6 +31,8 @@ from .tracking import MASKS, VALIDITY, Tracking
 # ROS callbacks run between WebSocket events: up to this many every 20 ms, so a
 # 100 Hz joint state cannot fall behind.
 CALLBACKS_PER_POLL = 4
+PANEL_REFRESH_SEC = 1.0  # how often the panel reads its node's parameters
+PANEL_NOTICE_SEC = 4.0  # how long a rejected change stays on the panel
 
 
 def package_share(name):
@@ -77,6 +81,7 @@ class Bridge(Node):
             "sim.distance": 0.45,
             "sim.drop": 0.25,
             "sim.yaw_deg": 0.0,
+            "sim.panel_file": "",
         }
         params = self.declare_parameters("", [
             (name, value, ParameterDescriptor(read_only=True)) for name, value in defaults.items()
@@ -141,12 +146,13 @@ class Bridge(Node):
         return settings
 
     def configure_sim(self, settings, description_qos):
+        panel = self.configure_panel(settings["sim.panel_file"]) if settings["sim.panel_file"] else None
         sim = SimRobot(SimSettings(**{
             name: settings[f"sim.{name}"] for name in (
                 "joint_states_topic", "command_topic", "joint_prefix", "fps", "distance", "drop",
                 "yaw_deg",
             )
-        }, description_topic=settings["sim.robot_description_topic"]))
+        }, description_topic=settings["sim.robot_description_topic"]), panel=panel)
         joint_qos = QoSProfile(
             history=HistoryPolicy.KEEP_LAST, depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
         )
@@ -164,6 +170,73 @@ class Bridge(Node):
                 lambda msg: sim.set_command(msg.name, msg.position, monotonic()), joint_qos,
             )
         return sim
+
+    def configure_panel(self, path):
+        """Sim's panel: read and set the parameters a panel file names."""
+        node_name, controls = load_panel(path)
+        panel = ParameterPanel(node_name, controls)
+        client = AsyncParameterClient(self, node_name)
+        names = [control.parameter for control in controls]
+        # reading: when the pending read was sent (a node that restarts may never answer it)
+        state = {"reading": None, "rejected": None}  # rejected: (reason, time)
+
+        def rejection():
+            rejected = state["rejected"]
+            if rejected is not None and monotonic() - rejected[1] < PANEL_NOTICE_SEC:
+                return rejected[0]
+            return ""
+
+        def read(future):
+            state["reading"] = None
+            try:
+                values = future.result().values
+            except Exception as error:  # noqa: BLE001 - the node went away during the call
+                panel.error = f"{node_name}: {error}"
+                return
+            missing = [n for n, v in zip(names, values) if v.type == ParameterType.PARAMETER_NOT_SET]
+            panel.set_values({
+                n: parameter_value_to_python(v) for n, v in zip(names, values) if n not in missing
+            })
+            panel.error = (f"{node_name} has no {', '.join(missing)}" if missing else "") or rejection()
+
+        def refresh():
+            if not client.services_are_ready():
+                panel.error = f"Waiting for {node_name}"
+            elif state["reading"] is None or monotonic() - state["reading"] > 3 * PANEL_REFRESH_SEC:
+                state["reading"] = monotonic()
+                client.get_parameters(names, callback=read)
+
+        def changed(event):
+            if event.node == node_name:
+                panel.set_values({
+                    p.name: parameter_value_to_python(p.value)
+                    for p in (*event.new_parameters, *event.changed_parameters)
+                })
+
+        def done(name, value, future):
+            try:
+                result = future.result().results[0]
+            except Exception as error:  # noqa: BLE001
+                result = None
+                reason = str(error)
+            if result is not None and result.successful:
+                state["rejected"] = None
+                panel.error = ""
+                return
+            reason = result.reason if result is not None else reason
+            state["rejected"] = (f"{name} {value!r} refused: {reason}", monotonic())
+            panel.error = rejection()
+            self.get_logger().warning(panel.error)
+
+        def request(name, value):
+            client.set_parameters(
+                [Parameter(name, value=value)], callback=lambda future: done(name, value, future),
+            )
+
+        panel.request = request
+        client.on_parameter_event(changed)
+        self.create_timer(PANEL_REFRESH_SEC, refresh)
+        return panel
 
     def publish_data(self, topic, sample, stamp):
         header = Header(stamp=stamp, frame_id=self.frame_id)

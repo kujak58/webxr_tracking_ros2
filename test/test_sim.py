@@ -33,11 +33,11 @@ from webxr_tracking_ros2.sim import (
     PACKAGE_ROUTE,
     ROBOT_KEY,
     STATUS_KEY,
-    BackButton,
     EndXrSession,
     SimRobot,
     SimSettings,
     SimView,
+    back_button,
     mesh_packages,
     movable_joints,
     place,
@@ -113,7 +113,7 @@ def test_robot_stands_ahead_with_its_palm_toward_the_user():
 
 
 def test_back_button_needs_a_push_from_outside_held_for_a_moment():
-    button = BackButton(place(HEAD, SimSettings()))
+    button = back_button(place(HEAD, SimSettings()))
     x, y, z = button.center
     on_face = (x, y, z + 0.01)
     assert not button.update([on_face], 0.0)  # a hand already there when Sim starts
@@ -125,18 +125,18 @@ def test_back_button_needs_a_push_from_outside_held_for_a_moment():
     assert not button.update([on_face], 1.4)
     assert not button.update([on_face], 1.4 + BACK_HOLD_SEC / 2)
     assert button.update([on_face], 1.4 + BACK_HOLD_SEC)
-    far = BackButton(place(HEAD, SimSettings()))
+    far = back_button(place(HEAD, SimSettings()))
     assert not far.update([(x + 0.3, y, z)], 0.0) and not far.hovered
 
 
 def test_back_button_faces_the_user():
     placement = place(HEAD, SimSettings())
-    box, label = BackButton(placement).elements()
+    box, label = back_button(placement).elements()
     assert box.key == BACK_KEY and label.key == BACK_LABEL_KEY
     assert box.rotation == pytest.approx([0, 0, 0])
     assert label.position[2] > box.position[2]  # in front of the box, toward the user
     turned = place(RigidPose((0, 1.6, 0), (0, 2**-0.5, 0, 2**-0.5)), SimSettings())  # facing -x
-    assert BackButton(turned).elements()[0].rotation == pytest.approx([0, radians(90), 0])
+    assert back_button(turned).elements()[0].rotation == pytest.approx([0, radians(90), 0])
 
 
 def upserted(ops):
@@ -276,7 +276,7 @@ def test_server_offers_sim_and_ends_the_session_from_the_back_button(tmp_path):
                 shown = await receive_until(ws, "UPSERT")
                 keys = {node["key"] for node in shown["data"]["nodes"]}
                 assert {BACK_KEY, ROBOT_KEY} <= keys
-                x, y, z = BackButton(place(HEAD, robot.settings)).center
+                x, y, z = back_button(place(HEAD, robot.settings)).center
                 for offset in (0.2, 0.01):
                     matrix = [*IDENTITY[:12], x, y, z + offset, 1]
                     for _ in range(12):

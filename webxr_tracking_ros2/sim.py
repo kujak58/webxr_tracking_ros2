@@ -4,13 +4,14 @@ The robot comes from ``robot_description`` (URDF) and joint states. It stands at
 a fixed place in front of the user, chosen when Sim starts: its base frame like
 ``xr_origin`` (+X away from the user, +Z up), turned by ``yaw_deg``. A Back
 button beside it ends the XR session when a fingertip or controller pushes it.
+An optional panel on the other side sets another node's parameters (panel.py).
 All calls are made on the Vuer event loop.
 """
 
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
-from math import atan2, cos, hypot, isfinite, radians, sin
+from math import atan2, cos, isfinite, radians, sin
 
 from vuer.events import ServerEvent
 from vuer.schemas import Billboard, Box, DirectionalLight, HemisphereLight, Text, Urdf
@@ -34,16 +35,29 @@ GHOST_OPACITY = (0.35, 0.36)
 GHOST_REFRESH_SEC = 1.0
 STALE_SEC = 1.0  # measured joints older than this are reported missing
 JOINT_TOLERANCE = 1e-4  # rad (or m): smaller changes are not sent
-# Back button: size (m), place beside the robot base (m: toward the user's
-# right, up), how far a pointer may be off its face, and how long it must stay
-# pushed: a hand passing through does not end the session.
+# Buttons: how far a pointer may be off a face, how far behind it a push
+# reaches, how near counts as hovering, and how long a push must last: a hand
+# passing through presses nothing.
+BUTTON_MARGIN = 0.015
+BUTTON_DEPTH = 0.03
+BUTTON_HOVER = 0.05
+BUTTON_HOLD_SEC = 0.25
+BACK_HOLD_SEC = BUTTON_HOLD_SEC
+# (idle, hovered) colors, of a button and of the panel's chosen value
+BUTTON_COLORS = ("#3b4257", "#5b6cff")
+CHOSEN_COLORS = ("#2f7d4f", "#45b06f")
+# Back: size (m) and place beside the robot base (m: toward the user's right, up)
 BACK_SIZE = (0.12, 0.05, 0.015)
 BACK_PLACE = (-0.2, 0.05)
-BACK_MARGIN = 0.015
-BACK_DEPTH = 0.03
-BACK_HOVER = 0.08
-BACK_HOLD_SEC = 0.25
-BACK_COLORS = ("#3b4257", "#5b6cff")  # idle, hovered
+# Panel: its first row's center (right, up), row pitch, choice button size,
+# gap between buttons, the - and + buttons' size and their offset from the value
+PANEL_PLACE = (0.3, 0.17)
+PANEL_ROW = 0.085
+PANEL_BUTTON = (0.07, 0.034, 0.012)
+PANEL_GAP = 0.006
+PANEL_STEP_BUTTON = (0.04, 0.034, 0.012)
+PANEL_STEP_OFFSET = 0.075
+PANEL_STATUS_KEY = "sim-panel-status"
 _PACKAGE = re.compile(r"package://([A-Za-z0-9_]+)/")
 
 
@@ -98,8 +112,9 @@ def movable_joints(urdf: str) -> frozenset[str]:
 class SimRobot:
     """The robot to show, kept up to date from ROS."""
 
-    def __init__(self, settings: SimSettings | None = None):
+    def __init__(self, settings: SimSettings | None = None, panel=None):
         self.settings = settings or SimSettings()
+        self.panel = panel  # a ParameterPanel, or None
         self.urdf = None
         self.packages = frozenset()
         self.joints = frozenset()
@@ -185,12 +200,19 @@ def place(head, settings: SimSettings) -> Placement | None:
     return Placement(origin, (fx, 0.0, fz), radians(settings.yaw_deg))
 
 
-class BackButton:
-    """A box the user pushes with a fingertip or controller."""
+class PushButton:
+    """A box the user pushes with a fingertip or controller: one press per push."""
 
-    def __init__(self, placement: Placement):
+    def __init__(self, placement: Placement, key: str, label: str, right: float, up: float,
+                 size=BACK_SIZE, font_size=0.025, margin=(BUTTON_MARGIN, BUTTON_MARGIN)):
         self.placement = placement
-        self.center = placement.point(*BACK_PLACE)
+        self.key = key
+        self.label = label
+        self.size = size
+        self.font_size = font_size
+        self.margin = margin  # (sideways, up): less than half the gap to a neighbor
+        self.center = placement.point(right, up)
+        self._label_at = placement.point(right, up, forward=-(size[2] / 2 + 0.002))
         self.hovered = False
         self._armed = False  # a pointer must be away first, so a hand resting there does not fire
         self._pushed_at = None
@@ -205,19 +227,17 @@ class BackButton:
         )
 
     def update(self, pointers, now: float) -> bool:
-        """Track the pointers; True once one has stayed on the button for BACK_HOLD_SEC."""
-        width, height, depth = BACK_SIZE
+        """Track the pointers; True once one has stayed on the button for BUTTON_HOLD_SEC."""
+        width, height, depth = self.size
         inside = hovered = False
         for point in pointers:
             dx, dy, dz = self._local(point)
-            if (
-                abs(dx) <= width / 2 + BACK_MARGIN
-                and abs(dy) <= height / 2 + BACK_MARGIN
-                and -depth / 2 - BACK_DEPTH <= dz <= depth / 2 + BACK_MARGIN
-            ):
+            if abs(dx) >= width / 2 + self.margin[0] or abs(dy) >= height / 2 + self.margin[1]:
+                continue
+            if -depth / 2 - BUTTON_DEPTH <= dz <= depth / 2 + BUTTON_MARGIN:
                 inside = True
-            if hypot(dx, dy, dz) <= BACK_HOVER:
-                hovered = True
+            if -depth / 2 - BUTTON_DEPTH <= dz <= depth / 2 + BUTTON_HOVER:
+                hovered = True  # in front of the face, about to push
         self.hovered = hovered or inside
         if not inside:
             self._armed = True
@@ -227,31 +247,92 @@ class BackButton:
             return False
         if self._pushed_at is None:
             self._pushed_at = now
-        return now - self._pushed_at >= BACK_HOLD_SEC
+        if now - self._pushed_at < BUTTON_HOLD_SEC:
+            return False
+        self._armed = False  # pressed: the pointer must leave before the next press
+        return True
 
-    def elements(self):
+    def elements(self, chosen=False):
+        colors = CHOSEN_COLORS if chosen else BUTTON_COLORS
         rotation = self.placement.facing_user()
-        label = self.placement.point(*BACK_PLACE, forward=-(BACK_SIZE[2] / 2 + 0.002))
         return [
             Box(
-                key=BACK_KEY,
-                args=list(BACK_SIZE),
+                key=self.key,
+                args=list(self.size),
                 position=list(self.center),
                 rotation=rotation,
                 materialType="standard",
-                material={"color": BACK_COLORS[self.hovered]},
+                material={"color": colors[self.hovered]},
             ),
             Text(
-                "Back",
-                key=BACK_LABEL_KEY,
-                fontSize=0.025,
+                self.label,
+                key=f"{self.key}-label",
+                fontSize=self.font_size,
                 color="white",
                 anchorX="center",
                 anchorY="middle",
-                position=list(label),
+                position=list(self._label_at),
                 rotation=rotation,
             ),
         ]
+
+
+def back_button(placement: Placement) -> PushButton:
+    return PushButton(placement, BACK_KEY, "Back", *BACK_PLACE)
+
+
+def label(placement: Placement, key: str, text: str, right: float, up: float, font_size=0.014):
+    return Text(
+        text, key=key, fontSize=font_size, color="white", outlineWidth=0.001,
+        outlineColor="black", anchorX="center", anchorY="middle",
+        position=list(placement.point(right, up)), rotation=placement.facing_user(),
+    )
+
+
+def number_text(value) -> str:
+    if isinstance(value, float):
+        return f"{value:.2f}"
+    return "-" if value is None else str(value)
+
+
+class PanelLayout:
+    """The panel's buttons and labels: rows of choices, or - value + for numbers."""
+
+    def __init__(self, placement: Placement, panel):
+        self.placement = placement
+        self.panel = panel
+        self.buttons = []  # (PushButton, control, action)
+        self.titles = []
+        self.values = []  # (key, control, right, up)
+        x, top = PANEL_PLACE
+        for i, control in enumerate(panel.controls):
+            up = top - i * PANEL_ROW
+            base = f"sim-panel-{i}"
+            self.titles.append(label(placement, f"{base}-title", control.title, x, up + 0.032))
+            if control.choices:
+                pitch = PANEL_BUTTON[0] + PANEL_GAP
+                for j, choice in enumerate(control.choices):
+                    right = x + (j - (len(control.choices) - 1) / 2) * pitch
+                    button = PushButton(placement, f"{base}-{j}", str(choice), right, up,
+                                        PANEL_BUTTON, font_size=0.0125,
+                                        margin=(PANEL_GAP / 2, BUTTON_MARGIN))
+                    self.buttons.append((button, control, choice))
+            else:
+                for j, (sign, text) in enumerate(((-1, "-"), (1, "+"))):
+                    button = PushButton(placement, f"{base}-{j}", text,
+                                        x + sign * PANEL_STEP_OFFSET, up, PANEL_STEP_BUTTON,
+                                        font_size=0.02)
+                    self.buttons.append((button, control, sign))
+                self.values.append((f"{base}-value", control, x, up))
+        self.status_place = (x, top - len(panel.controls) * PANEL_ROW + 0.035)
+
+    def chosen(self, control, action) -> bool:
+        return bool(control.choices) and self.panel.values.get(control.parameter) == action
+
+    def value_elements(self):
+        for key, control, right, up in self.values:
+            value = self.panel.values.get(control.parameter)
+            yield key, number_text(value), label(self.placement, key, number_text(value), right, up, 0.018)
 
 
 class SimView:
@@ -266,6 +347,7 @@ class SimView:
         self.requested = False
         self.placement = None
         self.button = None
+        self.layout = None
         self._shown = set()
         self._sent = {}  # key -> what was last sent, to skip repeats
         self._ghost_refresh = None
@@ -278,7 +360,7 @@ class SimView:
         keys = sorted(self._shown)
         self._shown.clear()
         self._sent.clear()
-        self.placement = self.button = None
+        self.placement = self.button = self.layout = None
         self._ghost_refresh = None
         return [("remove", keys)] if keys else []
 
@@ -327,6 +409,29 @@ class SimView:
             ),
         ]
 
+    def _panel(self, pointers, now, ops):
+        layout, panel, upserts = self.layout, self.robot.panel, []
+        for button, control, action in layout.buttons:
+            if button.update(pointers, now):
+                panel.press(control, action)
+            look = (button.hovered, layout.chosen(control, action))
+            if self._sent.get(button.key) != look:
+                upserts += button.elements(chosen=look[1])
+                self._sent[button.key] = look
+        for key, text, element in layout.value_elements():
+            if self._sent.get(key) != text:
+                upserts.append(element)
+                self._sent[key] = text
+        if self._sent.get(PANEL_STATUS_KEY) != panel.error:
+            if panel.error:
+                upserts.append(label(self.placement, PANEL_STATUS_KEY, panel.error,
+                                     *layout.status_place, font_size=0.012))
+            elif PANEL_STATUS_KEY in self._shown:
+                ops.append(("remove", [PANEL_STATUS_KEY]))
+                self._shown.discard(PANEL_STATUS_KEY)
+            self._sent[PANEL_STATUS_KEY] = panel.error
+        return upserts
+
     def step(self, now: float, head, pointers):
         if not self.requested:
             return self._clear()
@@ -335,8 +440,11 @@ class SimView:
             self.placement = place(head, self.robot.settings)
             if self.placement is None:
                 return []
-            self.button = BackButton(self.placement)
+            self.button = back_button(self.placement)
             upserts += self._lights()
+            if self.robot.panel is not None:
+                self.layout = PanelLayout(self.placement, self.robot.panel)
+                upserts += self.layout.titles
         if self.button.update(pointers, now):
             self.requested = False
             return [*self._clear(), ("end", None)]
@@ -345,6 +453,8 @@ class SimView:
         if self._sent.get(BACK_KEY) != hovered:
             upserts += self.button.elements()
             self._sent[BACK_KEY] = hovered
+        if self.layout is not None:
+            upserts += self._panel(pointers, now, ops)
 
         status = self._status(now)
         if self._sent.get(STATUS_KEY) != status:
@@ -365,7 +475,7 @@ class SimView:
         if robot.urdf is not None:
             revision = robot.revision
             if self._sent.get("revision") != revision:
-                self._sent = {k: v for k, v in self._sent.items() if k in (BACK_KEY, STATUS_KEY)}
+                self._sent = {k: v for k, v in self._sent.items() if k not in (ROBOT_KEY, COMMAND_KEY)}
                 self._sent["revision"] = revision
             measured = dict(robot.measured)
             if self._changed(self._sent.get(ROBOT_KEY), measured):

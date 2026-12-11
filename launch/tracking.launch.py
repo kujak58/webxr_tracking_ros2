@@ -20,6 +20,7 @@ ARGUMENTS = {
     "sim_distance": ("sim.distance", "Sim: m from the head to the robot base, on the horizontal"),
     "sim_drop": ("sim.drop", "Sim: m from eye level down to the robot base"),
     "sim_yaw_deg": ("sim.yaw_deg", "Sim: turn of the robot about the vertical, degrees"),
+    "sim_panel": ("sim.panel_file", "Sim: YAML of buttons that set a node's parameters"),
 }
 INTEGERS = ("port", "stream_fps")
 FLOATS = ("sim_distance", "sim_drop", "sim_yaw_deg")
