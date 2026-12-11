@@ -28,6 +28,10 @@ from webxr_tracking_ros2.sim import (
     END_SESSION_EVENT,
     GHOST_OPACITY,
     GHOST_REFRESH_SEC,
+    HANDLE_COLORS,
+    HANDLE_KEY,
+    HANDLE_REACH,
+    HANDLE_UP,
     LIGHT_KEYS,
     MODE_EVENT,
     PACKAGE_ROUTE,
@@ -150,7 +154,7 @@ def test_view_sends_only_changes_and_ends_on_back():
     view.request(True)
     assert view.step(0.0, None, []) == []  # waits for the head
     first = upserted(view.step(0.0, HEAD, []))
-    assert set(first) == {BACK_KEY, BACK_LABEL_KEY, STATUS_KEY, *LIGHT_KEYS}
+    assert set(first) == {BACK_KEY, BACK_LABEL_KEY, STATUS_KEY, HANDLE_KEY, *LIGHT_KEYS}
     assert "Waiting for /robot_description" in first[STATUS_KEY].children[0].children[0]
     assert view.step(0.1, HEAD, []) == []
 
@@ -182,8 +186,56 @@ def test_view_sends_only_changes_and_ends_on_back():
     ops = view.step(2.2 + BACK_HOLD_SEC, HEAD, [(x, y, z + 0.01)])
     assert ops[-1] == ("end", None)
     removed = {key for op, keys in ops if op == "remove" for key in keys}
-    assert removed == {BACK_KEY, BACK_LABEL_KEY, STATUS_KEY, ROBOT_KEY, COMMAND_KEY, *LIGHT_KEYS}
+    assert removed == {
+        BACK_KEY, BACK_LABEL_KEY, STATUS_KEY, ROBOT_KEY, COMMAND_KEY, HANDLE_KEY, *LIGHT_KEYS,
+    }
     assert not view.requested and view.step(3.0, HEAD, []) == []
+
+
+def test_handle_moves_everything_while_held():
+    robot = SimRobot()
+    robot.set_description(URDF)
+    robot.set_measured(["mcp_joint"], [0.1], 0.0)
+    view = SimView(robot)
+    view.request(True)
+    view.step(0.0, HEAD, [])
+    origin = view.placement.origin
+    handle = view.placement.point(0.0, HANDLE_UP)
+    near = (handle[0] + 0.02, handle[1], handle[2])
+    far = (handle[0] + 2 * HANDLE_REACH, handle[1], handle[2])
+
+    # Closing far away, or arriving already closed, takes nothing.
+    view.step(0.1, HEAD, [], [("right/hand_joints", far, True)])
+    shown = upserted(view.step(0.2, HEAD, [], [("right/hand_joints", near, True)]))
+    assert view._held is None
+    assert shown[HANDLE_KEY].material["color"] == HANDLE_COLORS[1]  # in reach
+    assert view.step(0.3, HEAD, [], [("right/hand_joints", near, False)]) == []
+    shown = upserted(view.step(0.4, HEAD, [], [("right/hand_joints", near, True)]))
+    assert shown[HANDLE_KEY].material["color"] == HANDLE_COLORS[2]  # held
+
+    moved = (near[0] + 0.1, near[1] + 0.05, near[2] - 0.2)
+    shown = upserted(view.step(0.5, HEAD, [], [("right/hand_joints", moved, True)]))
+    expected = (origin[0] + 0.1, origin[1] + 0.05, origin[2] - 0.2)
+    assert view.placement.origin == pytest.approx(expected)
+    assert view.placement.forward == pytest.approx((0.0, 0.0, -1.0))  # not turned
+    assert shown[ROBOT_KEY].matrix[12:15] == pytest.approx(expected)
+    assert shown[BACK_KEY].position == pytest.approx(view.button.center)
+    assert shown[HANDLE_KEY].position == pytest.approx(view.placement.point(0.0, HANDLE_UP))
+    # Smaller than MOVE_STEP: nothing is sent again.
+    nudged = (moved[0] + 0.0005, moved[1], moved[2])
+    assert view.step(0.6, HEAD, [], [("right/hand_joints", nudged, True)]) == []
+
+    # Buttons do not fire while moving, even with the handle dragged onto Back.
+    x, y, z = view.button.center
+    view.step(0.7, HEAD, [(x, y, z + 0.01)], [("right/hand_joints", moved, True)])
+    ops = view.step(2.0, HEAD, [(x, y, z + 0.01)], [("right/hand_joints", moved, True)])
+    assert ("end", None) not in ops
+
+    view.step(2.1, HEAD, [], [("right/hand_joints", moved, False)])
+    assert view._held is None
+    let_go = view.placement.origin
+    view.step(2.2, HEAD, [], [("right/hand_joints", (0.0, 0.0, 0.0), True)])
+    assert view.placement.origin == let_go
 
 
 def test_view_without_command_topic_shows_no_ghost():

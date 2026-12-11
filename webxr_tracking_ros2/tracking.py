@@ -16,7 +16,12 @@ STATUS_STREAMS = (
     ("right/controller_pose", "right/joy"),
 )
 MASKS = {stream: 1 << bit for bit, group in enumerate(STATUS_STREAMS) for stream in group}
-INDEX_TIP = 9  # WebXR hand joint: index-finger-tip
+THUMB_TIP, INDEX_TIP = 4, 9  # WebXR hand joints: thumb-tip, index-finger-tip
+# A hand pinches when its thumb and index tips come this close (m), and lets go
+# when they part this far: the gap keeps a pinch from flickering.
+PINCH_CLOSE = 0.02
+PINCH_OPEN = 0.04
+SQUEEZE = 1  # JoyState button of a controller's grip
 VALIDITY = {
     "head/pose": "head/tracking_valid",
     **{f"{side}/{data}": f"{side}/{status}" for side in SIDES for data, status in (
@@ -39,6 +44,7 @@ class Tracking:
         self.validity = {}
         self._head = None
         self._pointers = {}
+        self._grabbers = {}
         self._update_validity()
 
     @property
@@ -50,6 +56,15 @@ class Tracking:
     def pointers(self):
         """Where the user can touch things: index fingertips and controllers (WebXR)."""
         return [p for stream, p in self._pointers.items() if stream in self.last_sample]
+
+    @property
+    def grabbers(self):
+        """What can grab things: (stream, point, closed) for each hand and controller (WebXR).
+
+        A hand's point is between its thumb and index tips, closed while pinching;
+        a controller's is its position, closed while its grip is squeezed.
+        """
+        return [(stream, *g) for stream, g in self._grabbers.items() if stream in self.last_sample]
 
     def connect(self, client):
         if self.client is not None:
@@ -66,6 +81,7 @@ class Tracking:
         self.mask = 0
         self.last_sample.clear()
         self._pointers.clear()
+        self._grabbers.clear()
         self._update_validity()
 
     def _update_validity(self):
@@ -102,6 +118,15 @@ class Tracking:
         self.publish_data(stream, sample, stamp)
         self.last_sample[stream] = received
 
+    def _grabber(self, stream, pose, state, hand):
+        if not hand:
+            return pose.position, bool(state is not None and state.buttons[SQUEEZE])
+        thumb, index = pose[THUMB_TIP].position, pose[INDEX_TIP].position
+        gap = sum((a - b) ** 2 for a, b in zip(thumb, index)) ** 0.5
+        closed = self._grabbers.get(stream, (None, False))[1]
+        point = tuple((a + b) / 2 for a, b in zip(thumb, index))
+        return point, gap < (PINCH_OPEN if closed else PINCH_CLOSE)
+
     def receive(self, client, event, key, value, received, stamp):
         if client != self.client or client is None:
             return
@@ -130,4 +155,5 @@ class Tracking:
                 self._sample(input_topic, state, received, stamp)
                 if pose is not None:
                     self._pointers[pose_topic] = (pose[INDEX_TIP] if hand else pose).position
+                    self._grabbers[pose_topic] = self._grabber(pose_topic, pose, state, hand)
         self._update_validity()

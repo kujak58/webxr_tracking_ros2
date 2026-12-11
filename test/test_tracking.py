@@ -148,3 +148,39 @@ def test_slow_stream_uses_sample_interval_without_delaying_status_expiry():
     assert statuses["head/tracking_valid"]
     tracker.expire(0.91)
     assert not statuses["head/tracking_valid"]
+
+
+def hand_with_gap(gap):
+    """HAND, with the thumb tip (joint 4) ``gap`` from the index tip (joint 9) along y."""
+    joints = [HAND[16 * i:16 * i + 16] for i in range(25)]
+    thumb = list(joints[9])
+    thumb[13] = gap
+    joints[4] = thumb
+    return [v for joint in joints for v in joint]
+
+
+def test_grabbers_pinch_with_a_gap_and_squeeze(bridge):
+    state, _, _ = bridge
+    state.connect("quest")
+    state.receive("quest", STATUS_EVENT, None, 4 | 8, 0.0, None)
+
+    def pinch(gap, t):
+        state.receive("quest", "HAND_MOVE", HANDS_KEY, {"right": hand_with_gap(gap)}, t, None)
+        [(stream, point, closed)] = state.grabbers
+        assert stream == "right/hand_joints" and point == pytest.approx((0.09, gap / 2, 0.0))
+        return closed
+
+    assert [pinch(g, 0.1 + i / 100) for i, g in enumerate((0.05, 0.03, 0.015, 0.03, 0.045, 0.03))] == [
+        False, False, True, True, False, False,
+    ]
+    state.receive("quest", STATUS_EVENT, None, 8, 0.2, None)
+    state.receive("quest", "CONTROLLER_MOVE", CONTROLLERS_KEY, {
+        "left": IDENTITY, "leftState": CONTROLLER,
+    }, 0.21, None)
+    assert state.grabbers == [("left/controller_pose", (0.0, 0.0, 0.0), True)]
+    state.receive("quest", "CONTROLLER_MOVE", CONTROLLERS_KEY, {
+        "left": IDENTITY, "leftState": {**CONTROLLER, "squeeze": False},
+    }, 0.22, None)
+    assert state.grabbers == [("left/controller_pose", (0.0, 0.0, 0.0), False)]
+    state.disconnect("quest")
+    assert state.grabbers == []

@@ -5,16 +5,26 @@ a fixed place in front of the user, chosen when Sim starts: its base frame like
 ``xr_origin`` (+X away from the user, +Z up), turned by ``yaw_deg``. A Back
 button beside it ends the XR session when a fingertip or controller pushes it.
 An optional panel on the other side sets another node's parameters (panel.py).
+A handle below the robot moves all of it (position only) while pinched or
+gripped.
 All calls are made on the Vuer event loop.
 """
 
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import atan2, cos, isfinite, radians, sin
 
 from vuer.events import ServerEvent
-from vuer.schemas import Billboard, Box, DirectionalLight, HemisphereLight, Text, Urdf
+from vuer.schemas import (
+    Billboard,
+    Box,
+    DirectionalLight,
+    HemisphereLight,
+    Sphere,
+    Text,
+    Urdf,
+)
 
 from .message import heading
 
@@ -58,6 +68,16 @@ PANEL_GAP = 0.006
 PANEL_STEP_BUTTON = (0.04, 0.034, 0.012)
 PANEL_STEP_OFFSET = 0.075
 PANEL_STATUS_KEY = "sim-panel-status"
+# Handle: its place below the robot base (m, up), its radius, how near a pinch
+# or grip must start to take it, and how far it must move before Sim resends
+# everything. Colors: idle, in reach, held.
+HANDLE_KEY = "sim-handle"
+HANDLE_UP = -0.03
+HANDLE_RADIUS = 0.012
+HANDLE_REACH = 0.05
+MOVE_STEP = 0.002
+HANDLE_COLORS = ("#8a8fa3", "#5b6cff", "#45b06f")
+STATUS_UP = -0.06  # the status text, below the handle
 _PACKAGE = re.compile(r"package://([A-Za-z0-9_]+)/")
 
 
@@ -348,6 +368,8 @@ class SimView:
         self.placement = None
         self.button = None
         self.layout = None
+        self._held = None  # (grabber, offset from it to the origin) while moving
+        self._closed = {}  # grabber -> closed at the last step: a grab starts on closing
         self._shown = set()
         self._sent = {}  # key -> what was last sent, to skip repeats
         self._ghost_refresh = None
@@ -361,6 +383,8 @@ class SimView:
         self._shown.clear()
         self._sent.clear()
         self.placement = self.button = self.layout = None
+        self._held = None
+        self._closed.clear()
         self._ghost_refresh = None
         return [("remove", keys)] if keys else []
 
@@ -409,6 +433,53 @@ class SimView:
             ),
         ]
 
+    def _build(self, placement):
+        """Everything placed at ``placement``; what was sent is sent again."""
+        self.placement = placement
+        self.button = back_button(placement)
+        self._sent = {k: v for k, v in self._sent.items() if k == "revision"}
+        upserts = self._lights()
+        if self.robot.panel is not None:
+            self.layout = PanelLayout(placement, self.robot.panel)
+            upserts += self.layout.titles
+        return upserts
+
+    def _handle(self, grabbers):
+        """Grab, move or let go of the handle; the upserts that brings."""
+        handle = self.placement.point(0.0, HANDLE_UP)
+        closed, self._closed = self._closed, {key: shut for key, _, shut in grabbers}
+        points = {key: point for key, point, _ in grabbers}
+        upserts = []
+        if self._held is not None:
+            key, offset = self._held
+            if self._closed.get(key):
+                origin = tuple(p + o for p, o in zip(points[key], offset))
+                if max(abs(a - b) for a, b in zip(origin, self.placement.origin)) >= MOVE_STEP:
+                    upserts += self._build(replace(self.placement, origin=origin))
+            else:
+                self._held = None
+        near = [
+            key for key, point, _ in grabbers
+            if sum((a - b) ** 2 for a, b in zip(point, handle)) <= HANDLE_REACH ** 2
+        ]
+        if self._held is None:
+            for key in near:
+                if self._closed[key] and not closed.get(key, True):  # closed just now, here
+                    offset = tuple(o - p for o, p in zip(self.placement.origin, points[key]))
+                    self._held = (key, offset)
+                    break
+        look = 2 if self._held is not None else int(bool(near))
+        if self._sent.get(HANDLE_KEY) != look:
+            upserts.append(Sphere(
+                key=HANDLE_KEY,
+                args=[HANDLE_RADIUS, 16, 12],
+                position=list(self.placement.point(0.0, HANDLE_UP)),
+                materialType="standard",
+                material={"color": HANDLE_COLORS[look]},
+            ))
+            self._sent[HANDLE_KEY] = look
+        return upserts
+
     def _panel(self, pointers, now, ops):
         layout, panel, upserts = self.layout, self.robot.panel, []
         for button, control, action in layout.buttons:
@@ -432,19 +503,18 @@ class SimView:
             self._sent[PANEL_STATUS_KEY] = panel.error
         return upserts
 
-    def step(self, now: float, head, pointers):
+    def step(self, now: float, head, pointers, grabbers=()):
         if not self.requested:
             return self._clear()
         ops, upserts = [], []
         if self.placement is None:
-            self.placement = place(head, self.robot.settings)
-            if self.placement is None:
+            placement = place(head, self.robot.settings)
+            if placement is None:
                 return []
-            self.button = back_button(self.placement)
-            upserts += self._lights()
-            if self.robot.panel is not None:
-                self.layout = PanelLayout(self.placement, self.robot.panel)
-                upserts += self.layout.titles
+            upserts += self._build(placement)
+        upserts += self._handle(grabbers)
+        if self._held is not None:
+            pointers = []  # no button presses while moving
         if self.button.update(pointers, now):
             self.requested = False
             return [*self._clear(), ("end", None)]
@@ -464,7 +534,7 @@ class SimView:
                          outlineColor="black", maxWidth=0.5, textAlign="center",
                          anchorX="center", anchorY="top"),
                     key=STATUS_KEY,
-                    position=list(self.placement.point(0.0, -0.04)),
+                    position=list(self.placement.point(0.0, STATUS_UP)),
                 ))
             elif STATUS_KEY in self._shown:
                 ops.append(("remove", [STATUS_KEY]))
