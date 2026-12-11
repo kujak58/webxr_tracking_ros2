@@ -16,3 +16,13 @@ webxr_tracking_ros2:
     stream_fps: 90
     tracking_timeout_sec: 0.5
     input_mode: "both"  # both, hands, controllers
+    sim:  # the Sim button: a robot from ROS, standing in front of the user
+      enabled: true
+      robot_description_topic: "/robot_description"  # URDF; package:// meshes are served from ament packages
+      joint_states_topic: "/joint_states"  # measured joints, solid
+      command_topic: ""  # commanded joints, by URDF name, as a ghost; empty: none
+      joint_prefix: ""  # removed from joint state names to match the URDF
+      fps: 30  # robot updates per second (1-90)
+      distance: 0.45  # m ahead of the head when Sim starts
+      drop: 0.25  # m below eye level, of the robot base
+      yaw_deg: 0.0  # turn about the vertical; 0: URDF +X away from the user, +Z up

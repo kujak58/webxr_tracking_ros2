@@ -5,6 +5,7 @@ import asyncio
 import logging
 import sys
 from math import isfinite
+from time import monotonic
 
 import rclpy
 from geometry_msgs.msg import Pose, PoseArray, PoseStamped
@@ -15,14 +16,25 @@ from rclpy.parameter import Parameter
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.signals import SignalHandlerOptions
 from rclpy.utilities import remove_ros_args
-from sensor_msgs.msg import Joy
+from sensor_msgs.msg import JointState, Joy
 from std_msgs.msg import Bool, Header, String
 
 from .coordinates import default_frame_id, to_rep103
 from .message import XrMessage
 from .network import resolve_network, tls_context
 from .server import make_server, serve
+from .sim import SimRobot, SimSettings
 from .tracking import MASKS, VALIDITY, Tracking
+
+# ROS callbacks run between WebSocket events: up to this many every 20 ms, so a
+# 100 Hz joint state cannot fall behind.
+CALLBACKS_PER_POLL = 4
+
+
+def package_share(name):
+    from ament_index_python.packages import get_package_share_directory
+
+    return get_package_share_directory(name)
 
 
 def ros_pose(sample, raw):
@@ -56,6 +68,15 @@ class Bridge(Node):
             "stream_fps": 90,
             "tracking_timeout_sec": 0.5,
             "input_mode": "both",
+            "sim.enabled": True,
+            "sim.robot_description_topic": "/robot_description",
+            "sim.joint_states_topic": "/joint_states",
+            "sim.command_topic": "",
+            "sim.joint_prefix": "",
+            "sim.fps": 30,
+            "sim.distance": 0.45,
+            "sim.drop": 0.25,
+            "sim.yaw_deg": 0.0,
         }
         params = self.declare_parameters("", [
             (name, value, ParameterDescriptor(read_only=True)) for name, value in defaults.items()
@@ -116,7 +137,33 @@ class Bridge(Node):
         self.tracking = Tracking(
             timeout, self.publish_data, self.publish_status, sample_interval=1.0 / fps,
         )
+        self.sim = self.configure_sim(settings, status_qos) if settings["sim.enabled"] else None
         return settings
+
+    def configure_sim(self, settings, description_qos):
+        sim = SimRobot(SimSettings(**{
+            name: settings[f"sim.{name}"] for name in (
+                "joint_states_topic", "command_topic", "joint_prefix", "fps", "distance", "drop",
+                "yaw_deg",
+            )
+        }, description_topic=settings["sim.robot_description_topic"]))
+        joint_qos = QoSProfile(
+            history=HistoryPolicy.KEEP_LAST, depth=1, reliability=ReliabilityPolicy.BEST_EFFORT,
+        )
+        self.create_subscription(
+            String, sim.settings.description_topic, lambda msg: sim.set_description(msg.data),
+            description_qos,
+        )
+        self.create_subscription(
+            JointState, sim.settings.joint_states_topic,
+            lambda msg: sim.set_measured(msg.name, msg.position, monotonic()), joint_qos,
+        )
+        if sim.settings.command_topic:
+            self.create_subscription(
+                JointState, sim.settings.command_topic,
+                lambda msg: sim.set_command(msg.name, msg.position, monotonic()), joint_qos,
+            )
+        return sim
 
     def publish_data(self, topic, sample, stamp):
         header = Header(stamp=stamp, frame_id=self.frame_id)
@@ -131,6 +178,11 @@ class Bridge(Node):
 
     def publish_status(self, topic, value):
         self.status_publishers[topic].publish(Bool(data=value))
+
+
+def poll(executor):
+    for _ in range(CALLBACKS_PER_POLL):
+        executor.spin_once(timeout_sec=0)
 
 
 def main(args=None):
@@ -154,7 +206,8 @@ def main(args=None):
         app = make_server(
             network=network, fps=settings["stream_fps"], input_mode=settings["input_mode"],
             tracking=node.tracking, clock=lambda: node.get_clock().now().to_msg(),
-            poll_ros=lambda: executor.spin_once(timeout_sec=0), message=node.message,
+            poll_ros=lambda: poll(executor), message=node.message,
+            sim=node.sim, package_dir=package_share,
         )
         asyncio.run(serve(app, network, tls, settings["qr_code"]))
     except KeyboardInterrupt:

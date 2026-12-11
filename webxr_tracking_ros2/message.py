@@ -25,19 +25,27 @@ class XrMessage:
             self.revision += 1
 
 
+def heading(head: RigidPose):
+    """The head's forward axis on the horizontal, (x, z) in WebXR; None looking up or down."""
+    qx, qy, qz, qw = head.quaternion
+    # -z rotated by the quaternion, flattened.
+    fx = -2 * (qx * qz + qw * qy)
+    fz = -(1 - 2 * (qx * qx + qy * qy))
+    norm = hypot(fx, fz)
+    if norm < 1e-3:
+        return None
+    return fx / norm, fz / norm
+
+
 def ahead_of(head: RigidPose | None):
     """The place for the text in WebXR coordinates (y up, -z forward)."""
     if head is None:
         return DEFAULT_POSITION
-    x, y, z = head.position
-    qx, qy, qz, qw = head.quaternion
-    # The head's forward axis (-z rotated by the quaternion), flattened.
-    fx = -2 * (qx * qz + qw * qy)
-    fz = -(1 - 2 * (qx * qx + qy * qy))
-    norm = hypot(fx, fz)
-    if norm < 1e-3:  # looking straight up or down: keep it where it was
+    forward = heading(head)
+    if forward is None:  # looking straight up or down: keep it where it was
         return None
-    return (x + DISTANCE * fx / norm, y - DROP, z + DISTANCE * fz / norm)
+    x, y, z = head.position
+    return (x + DISTANCE * forward[0], y - DROP, z + DISTANCE * forward[1])
 
 
 def should_move(shown, target):

@@ -5,6 +5,7 @@ import logging
 import signal
 from contextlib import suppress
 from importlib.resources import files
+from pathlib import Path, PurePosixPath
 from time import monotonic
 
 import qrcode
@@ -14,21 +15,33 @@ from vuer.schemas import Billboard, Hands, Head, MotionControllers, Scene, Text
 
 from .events import CONTROLLERS_KEY, HANDS_KEY, HEAD_KEY, STATUS_EVENT
 from .message import XrMessage, ahead_of, should_move
+from .sim import (
+    MESH_TYPES,
+    MODE_EVENT,
+    PACKAGE_ROUTE,
+    URDF_ROUTE,
+    EndXrSession,
+    SimView,
+)
 
 LOGGER = logging.getLogger(__name__)
 MESSAGE_KEY = "xr-message"
 MESSAGE_PERIOD = 0.1  # s between checks of the text and the head
+# Sim updates wait while this many events are still queued for the client, so
+# a slow link drops robot frames instead of falling behind.
+SIM_QUEUE_LIMIT = 2
 # troika-three-text, behind Vuer's Text, resolves its fonts here.
 FONT_RESOLVER = "https://cdn.jsdelivr.net/gh/lojjic/unicode-font-resolver@v1.0.1/packages/data/"
 
 DISPLAY_CONTROLS = """
 <div id="webxr-display">
   <nav aria-label="XR">
-    <button id="webxr-start" type="button" disabled>Start</button>
+    <button id="webxr-start" type="button" disabled>Start</button>{sim_button}
   </nav>
   <p id="webxr-display-status" role="status" hidden></p>
 </div>
 """
+SIM_BUTTON = '\n    <button id="webxr-sim" type="button" disabled>Sim</button>'
 
 
 class TrackingVuer(Vuer):
@@ -93,7 +106,40 @@ async def show_messages(session, message, head):
         await asyncio.sleep(MESSAGE_PERIOD)
 
 
-def make_server(*, network, fps, input_mode, tracking, clock, poll_ros=lambda: None, message=None):
+async def show_sim(session, view, tracking, period):
+    """Keep Sim's robots and Back button up to date while the client keeps up.
+
+    A failure here stops Sim only: tracking goes on.
+    """
+    try:
+        while True:
+            if len(session.uplink_queue) < SIM_QUEUE_LIMIT:
+                for operation, argument in view.step(monotonic(), tracking.head, tracking.pointers):
+                    if operation == "upsert":
+                        session.upsert @ argument
+                    elif operation == "remove":
+                        session.remove @ argument
+                    else:
+                        session.send(EndXrSession())
+            await asyncio.sleep(period)
+    except Exception:
+        LOGGER.exception("Sim stopped; tracking goes on")
+
+
+def package_file(root, path):
+    """``path`` inside the package folder ``root``, or None if it leaves it or is no mesh."""
+    relative = PurePosixPath(path)
+    if relative.is_absolute() or ".." in relative.parts or relative.suffix.lower() not in MESH_TYPES:
+        return None
+    file = Path(root, *relative.parts)
+    return file if file.is_file() else None
+
+
+def make_server(
+    *, network, fps, input_mode, tracking, clock, poll_ros=lambda: None, message=None,
+    sim=None, package_dir=None,
+):
+    """``sim``: a SimRobot to offer the Sim view; ``package_dir``: package name -> share folder."""
     app = TrackingVuer(
         host=network.listen_host, port=network.port, cors=network.origin,
         workspace=".", auth=False, free_port=False,
@@ -106,13 +152,18 @@ def make_server(*, network, fps, input_mode, tracking, clock, poll_ros=lambda: N
         '<link rel="stylesheet" href="/tracking-display.css">'
         '<script src="/tracking-status.js"></script></head>',
         1,
-    ).replace("</body>", f"{DISPLAY_CONTROLS}</body>", 1)
+    ).replace(
+        "</body>",
+        DISPLAY_CONTROLS.format(sim_button=SIM_BUTTON if sim is not None else "") + "</body>",
+        1,
+    )
     package = files(__package__)
     status_script = package.joinpath("tracking_status.js").read_text(encoding="utf-8")
     display_style = package.joinpath("tracking_display.css").read_text(encoding="utf-8")
     assets = (app.client_root / "assets").resolve()
     sockets = set()
     message = message or XrMessage()
+    views = {}  # Sim view of the connected client
 
     # Allow stock WebXR input models and Text's fonts while blocking the starter
     # MuJoCo script. Text's font worker loads its code from blob: URLs.
@@ -165,7 +216,30 @@ def make_server(*, network, fps, input_mode, tracking, clock, poll_ros=lambda: N
     async def client_metadata(request):
         return web.FileResponse(app.client_root / request.path[1:])
 
+    async def sim_urdf(_):
+        if sim is None or sim.urdf is None:
+            raise web.HTTPNotFound()
+        return web.Response(
+            text=sim.urdf, content_type="text/xml", headers={"Cache-Control": "no-store"},
+        )
+
+    async def sim_package_file(request):
+        package = request.match_info["package"]
+        if sim is None or package_dir is None or package not in sim.packages:
+            raise web.HTTPNotFound()
+        try:
+            root = package_dir(package)
+        except LookupError as error:  # ament_index's PackageNotFoundError
+            LOGGER.warning("Sim: no package %s for the robot's meshes: %s", package, error)
+            raise web.HTTPNotFound() from error
+        file = package_file(root, request.match_info["path"])
+        if file is None:
+            raise web.HTTPNotFound()
+        return web.FileResponse(file, headers={"Cache-Control": "no-cache"})
+
     app.app.router.add_get("/", client_index, allow_head=False)
+    app.app.router.add_get(URDF_ROUTE, sim_urdf)
+    app.app.router.add_get(PACKAGE_ROUTE + "/{package}/{path:.*}", sim_package_file)
     app.app.router.add_get("/assets/{filename:.*}", client_asset)
     app.app.router.add_get("/tracking-status.js", client_status)
     app.app.router.add_get("/tracking-display.css", client_display_style)
@@ -190,8 +264,13 @@ def make_server(*, network, fps, input_mode, tracking, clock, poll_ros=lambda: N
                     key=CONTROLLERS_KEY, stream=True, fps=fps, left=True, right=True,
                 ))
             session.set @ Scene(bgChildren=components, frameloop="always")
-            await show_messages(session, message, lambda: tracking.head)
+            tasks = [show_messages(session, message, lambda: tracking.head)]
+            if sim is not None:
+                views[client] = SimView(sim)
+                tasks.append(show_sim(session, views[client], tracking, 1.0 / sim.settings.fps))
+            await asyncio.gather(*tasks)
         finally:
+            views.pop(client, None)
             tracking.disconnect(client)
             print("XR device: disconnected", flush=True)
 
@@ -203,6 +282,13 @@ def make_server(*, network, fps, input_mode, tracking, clock, poll_ros=lambda: N
 
     for event in (STATUS_EVENT, "HEAD_MOVE", "HAND_MOVE", "CONTROLLER_MOVE"):
         app.add_handler(event, receive)
+
+    async def sim_mode(event, session):
+        view = views.get(session.CURRENT_WS_ID)
+        if view is not None:
+            view.request(event.value == 1)
+
+    app.add_handler(MODE_EVENT, sim_mode)
 
     async def housekeep():
         while True:

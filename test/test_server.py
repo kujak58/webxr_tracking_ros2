@@ -131,8 +131,12 @@ def test_browser_observer_uses_the_existing_vuer_socket():
         ["node", test_path / "status_observer.cjs", observer], check=True, capture_output=True, text=True,
     )
     events = [unpack_event(bytes.fromhex(line)) for line in result.stdout.splitlines()]
-    assert all(event["etype"] == "XR_TRACKING_STATUS" and event["ts"] > 0 for event in events)
-    assert [event["value"] for event in events] == [19, 19, 1, 0, 1, 0]
+    assert all(event["ts"] > 0 for event in events)
+    status = [event["value"] for event in events if event["etype"] == "XR_TRACKING_STATUS"]
+    assert status == [19, 19, 1, 0, 1, 0]
+    # Start (no Sim): the session start and its end both say Sim is off.
+    assert [event["value"] for event in events if event["etype"] == "XR_SIM_MODE"] == [0, 0]
+    assert len(status) + 2 == len(events)
 
 
 @pytest.mark.skipif(not shutil.which("node"), reason="Node.js is optional for testing the browser observer")

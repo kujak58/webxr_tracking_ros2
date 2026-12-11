@@ -2,6 +2,7 @@
  * Vuer 0.2.0 keeps the last head/controller matrices when a pose is lost.
  * Observe WebXR availability and send it on the existing Vuer socket.
  * Reload the page when the bridge comes back after a restart.
+ * Sim: tell the bridge to show the robot, and end the session when it asks.
  */
 (() => {
     const wsUrl = new URLSearchParams(location.search).get("ws");
@@ -14,6 +15,7 @@
 
     function setupDisplay() {
         const start = document.getElementById("webxr-start");
+        const sim = document.getElementById("webxr-sim");
         const status = document.getElementById("webxr-display-status");
         const vuerRoot = document.getElementById("root");
         let nativeButton;
@@ -23,6 +25,7 @@
 
         function update() {
             start.disabled = !available || !nativeButton?.isConnected || opening || !!session;
+            if (sim) sim.disabled = start.disabled;
         }
 
         function setMessage(message) {
@@ -44,9 +47,18 @@
 
         new MutationObserver(findNativeButton).observe(vuerRoot, {childList: true, subtree: true});
         findNativeButton();
-        // The session ends from the Quest system menu: Quest Browser shows no
-        // DOM overlay in immersive-ar, so a page button could not be reached.
-        start.addEventListener("click", () => nativeButton?.click());
+        // The session ends from the Quest system menu, or from Sim's Back
+        // button: Quest Browser shows no DOM overlay in immersive-ar, so a
+        // page button could not be reached.
+        function enter(withSim) {
+            if (wsUrl && xr) {  // otherwise the socket code below never ran
+                simRequested = withSim;
+                reportSim();
+            }
+            nativeButton?.click();
+        }
+        start.addEventListener("click", () => enter(false));
+        sim?.addEventListener("click", () => enter(true));
 
         Promise.resolve(xr?.isSessionSupported("immersive-ar")).then(supported => {
             available = Boolean(supported);
@@ -68,6 +80,9 @@
                 }, {once: true});
                 update();
             },
+            endSession() {
+                session?.end().catch(() => {});
+            },
         };
     }
 
@@ -76,12 +91,16 @@
     let socket;
     let lastMask = -1;
     let lastSent = -Infinity;
+    let simRequested = false;
     WebSocket.prototype.send = function (data) {
         if (socket !== this && (this.url === endpoint || this.url.startsWith(endpoint + "?"))) {
             socket = this;
             lastMask = -1;
             this.addEventListener("close", () => {
                 if (socket === this) watchReconnect(this);
+            });
+            this.addEventListener("message", event => {
+                if (socket === this) checkEndSession(event.data);
             });
         }
         return send.call(this, data);
@@ -122,26 +141,62 @@
         }, RECONNECT_POLL_MS);
     }
 
-    // MessagePack {etype: "XR_TRACKING_STATUS", ts: float64, value: uint5}.
+    // MessagePack {etype: <name>, ts: float64, value: uint5}.
     const encoder = new TextEncoder();
     const fixstr = text => [0xa0 + text.length, ...encoder.encode(text)];
-    const prefix = [
-        0x83, ...fixstr("etype"), ...fixstr("XR_TRACKING_STATUS"),
-        ...fixstr("ts"), 0xcb,
-    ];
     const suffix = fixstr("value");
 
-    function report(mask, now = performance.now()) {
-        if (socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 65536) return;
-        if (mask === lastMask && now - lastSent < 100) return;
+    function packEvent(etype, value) {
+        const prefix = [0x83, ...fixstr("etype"), ...fixstr(etype), ...fixstr("ts"), 0xcb];
         const message = new Uint8Array(prefix.length + 8 + suffix.length + 1);
         message.set(prefix);
         new DataView(message.buffer).setFloat64(prefix.length, Date.now() / 1000);
         message.set(suffix, prefix.length + 8);
-        message[message.length - 1] = mask;
-        send.call(socket, message);
+        message[message.length - 1] = value;
+        return message;
+    }
+
+    function report(mask, now = performance.now()) {
+        if (socket?.readyState !== WebSocket.OPEN || socket.bufferedAmount > 65536) return;
+        if (mask === lastMask && now - lastSent < 100) return;
+        send.call(socket, packEvent("XR_TRACKING_STATUS", mask));
         lastMask = mask;
         lastSent = now;
+    }
+
+    function reportSim() {
+        if (socket?.readyState === WebSocket.OPEN) {
+            send.call(socket, packEvent("XR_SIM_MODE", simRequested ? 1 : 0));
+        }
+    }
+
+    // The bridge's request to end the session: a small message whose etype is
+    // XR_END_SESSION. Vuer's own messages are larger or carry other types.
+    const endMarker = [...fixstr("etype"), ...fixstr("XR_END_SESSION")];
+    const END_MESSAGE_MAX = 128;
+
+    function hasMarker(bytes) {
+        search: for (let i = 0; i + endMarker.length <= bytes.length; i++) {
+            for (let j = 0; j < endMarker.length; j++) {
+                if (bytes[i + j] !== endMarker[j]) continue search;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    async function checkEndSession(data) {
+        let bytes;
+        if (data instanceof ArrayBuffer) {
+            if (data.byteLength > END_MESSAGE_MAX) return;
+            bytes = new Uint8Array(data);
+        } else if (typeof Blob !== "undefined" && data instanceof Blob) {
+            if (data.size > END_MESSAGE_MAX) return;
+            bytes = new Uint8Array(await data.arrayBuffer());
+        } else {
+            return;
+        }
+        if (hasMarker(bytes)) display?.endSession();
     }
 
     function observe(session) {
@@ -201,6 +256,8 @@
         session.addEventListener("end", () => {
             ended = true;
             invalidate();
+            simRequested = false;
+            reportSim();
         }, {once: true});
         session.addEventListener("visibilitychange", invalidate);
         session.addEventListener("inputsourceschange", () => { sampledAt = -Infinity; });
@@ -226,9 +283,12 @@
             const session = await requestSession.call(this, mode, options);
             observe(session);
             display?.setSession(session);
+            reportSim();
             return session;
         } catch (error) {
             display?.setMessage("Could not start passthrough.");
+            simRequested = false;
+            reportSim();
             throw error;
         } finally {
             display?.setOpening(false);

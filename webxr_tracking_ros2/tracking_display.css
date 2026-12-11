@@ -38,7 +38,8 @@
     font: inherit;
 }
 
-#webxr-display #webxr-start {
+#webxr-display #webxr-start,
+#webxr-display #webxr-sim {
     min-width: 12rem;
     min-height: 5rem;
     padding: 1rem 3rem;

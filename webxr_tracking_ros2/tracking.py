@@ -16,6 +16,7 @@ STATUS_STREAMS = (
     ("right/controller_pose", "right/joy"),
 )
 MASKS = {stream: 1 << bit for bit, group in enumerate(STATUS_STREAMS) for stream in group}
+INDEX_TIP = 9  # WebXR hand joint: index-finger-tip
 VALIDITY = {
     "head/pose": "head/tracking_valid",
     **{f"{side}/{data}": f"{side}/{status}" for side in SIDES for data, status in (
@@ -37,12 +38,18 @@ class Tracking:
         self.last_sample = {}
         self.validity = {}
         self._head = None
+        self._pointers = {}
         self._update_validity()
 
     @property
     def head(self):
         """The latest head pose in WebXR coordinates, None while not tracked."""
         return self._head if "head/pose" in self.last_sample else None
+
+    @property
+    def pointers(self):
+        """Where the user can touch things: index fingertips and controllers (WebXR)."""
+        return [p for stream, p in self._pointers.items() if stream in self.last_sample]
 
     def connect(self, client):
         if self.client is not None:
@@ -58,6 +65,7 @@ class Tracking:
         self.status_time = None
         self.mask = 0
         self.last_sample.clear()
+        self._pointers.clear()
         self._update_validity()
 
     def _update_validity(self):
@@ -120,4 +128,6 @@ class Tracking:
                 state = decode_input(frame.get(f"{side}State")) if pose is not None else None
                 self._sample(pose_topic, pose, received, stamp)
                 self._sample(input_topic, state, received, stamp)
+                if pose is not None:
+                    self._pointers[pose_topic] = (pose[INDEX_TIP] if hand else pose).position
         self._update_validity()

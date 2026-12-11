@@ -14,7 +14,15 @@ ARGUMENTS = {
     "stream_fps": ("stream_fps", "Target tracking rate in Hz (1–120)"),
     "cert_file": ("cert_file", "PEM server certificate or full chain"),
     "key_file": ("key_file", "PEM server private key"),
+    "sim_description": ("sim.robot_description_topic", "Sim: URDF topic (std_msgs/String)"),
+    "sim_joint_states": ("sim.joint_states_topic", "Sim: measured joints (sensor_msgs/JointState)"),
+    "sim_command": ("sim.command_topic", "Sim: commanded joints in URDF terms; shown as a ghost"),
+    "sim_distance": ("sim.distance", "Sim: m from the head to the robot base, on the horizontal"),
+    "sim_drop": ("sim.drop", "Sim: m from eye level down to the robot base"),
+    "sim_yaw_deg": ("sim.yaw_deg", "Sim: turn of the robot about the vertical, degrees"),
 }
+INTEGERS = ("port", "stream_fps")
+FLOATS = ("sim_distance", "sim_drop", "sim_yaw_deg")
 
 
 def launch_tracking(context):
@@ -23,10 +31,13 @@ def launch_tracking(context):
     for name, (parameter, _) in ARGUMENTS.items():
         value = LaunchConfiguration(name).perform(context)
         if value:
-            overrides[parameter] = int(value) if name in ("port", "stream_fps") else value
-    raw = LaunchConfiguration("raw").perform(context)
-    if raw:
-        overrides["raw"] = raw == "true"
+            overrides[parameter] = (
+                int(value) if name in INTEGERS else float(value) if name in FLOATS else value
+            )
+    for name, parameter in (("raw", "raw"), ("sim", "sim.enabled")):
+        value = LaunchConfiguration(name).perform(context)
+        if value:
+            overrides[parameter] = value == "true"
     return [Node(
         package="webxr_tracking_ros2",
         executable="bridge",
@@ -43,6 +54,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "raw", default_value="", choices=["", "true", "false"],
             description="Publish original WebXR axes when true; otherwise use the YAML setting.",
+        ),
+        DeclareLaunchArgument(
+            "sim", default_value="", choices=["", "true", "false"],
+            description="Offer the Sim button (a robot from ROS in XR); empty uses the YAML setting.",
         ),
         *(DeclareLaunchArgument(name, default_value="", description=description)
           for name, (_, description) in ARGUMENTS.items()),
