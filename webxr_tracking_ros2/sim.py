@@ -6,7 +6,8 @@ a fixed place in front of the user, chosen when Sim starts: its base frame like
 button beside it ends the XR session when a fingertip or controller pushes it.
 An optional panel on the other side sets another node's parameters (panel.py).
 A handle below the robot moves all of it (position only) while pinched or
-gripped.
+gripped. For a robot hand, an optional menu under Back draws the user's right
+hand on the robot.
 All calls are made on the Vuer event loop.
 """
 
@@ -21,6 +22,7 @@ from vuer.schemas import (
     Box,
     DirectionalLight,
     HemisphereLight,
+    Line,
     Sphere,
     Text,
     Urdf,
@@ -78,6 +80,27 @@ HANDLE_REACH = 0.05
 MOVE_STEP = 0.002
 HANDLE_COLORS = ("#8a8fa3", "#5b6cff", "#45b06f")
 STATUS_UP = -0.06  # the status text, below the handle
+# Overlay of the user's hand and the robot, aligned the way retargeting aligns
+# them: the hand frame (origin at the wrist, z toward the middle MCP, y from the
+# index MCP toward the pinky's, x = y cross z, mirrored for a left hand) on the
+# URDF's root link (the palm), the hand scaled by the panel's hand_scale.
+OVERLAY_MODES = (("off", "Off"), ("hand", "Hand on robot"))
+OVERLAY_PLACE = (-0.215, -0.035)  # the buttons' center (m: right, up)
+OVERLAY_SIDE = "right"  # the hand drawn
+OVERLAY_BUTTON = (0.085, 0.03, 0.012)
+OVERLAY_TITLE_KEY = "sim-overlay-title"
+HAND_JOINT_KEY = "sim-hand-joint"
+HAND_BONES_KEY = "sim-hand-bones"
+HAND_COLOR = "#ffb347"
+HAND_OPACITY = 0.6
+HAND_JOINT_RADIUS = 0.004
+POINT_TOLERANCE = 1e-3  # m: smaller moves of the overlay are not sent
+WRIST, INDEX_MCP, MIDDLE_MCP, PINKY_MCP = 0, 6, 11, 21  # WebXR hand joints
+HAND_CHAINS = ((1, 2, 3, 4), (5, 6, 7, 8, 9), (10, 11, 12, 13, 14), (15, 16, 17, 18, 19),
+               (20, 21, 22, 23, 24))
+BONES = tuple(
+    pair for chain in HAND_CHAINS for pair in zip((WRIST, *chain[:-1]), chain)
+)
 _PACKAGE = re.compile(r"package://([A-Za-z0-9_]+)/")
 
 
@@ -100,6 +123,7 @@ class SimSettings:
     distance: float = 0.45  # m ahead of the head, on the horizontal
     drop: float = 0.25  # m below eye level
     yaw_deg: float = 0.0  # turns the robot about the vertical, counterclockwise from above
+    overlay: bool = False  # the Overlay menu: for a robot hand whose URDF root is its palm
 
     def __post_init__(self):
         if not (isfinite(self.fps) and 1 <= self.fps <= 90):
@@ -218,6 +242,54 @@ def place(head, settings: SimSettings) -> Placement | None:
     x, y, z = head.position
     origin = (x + settings.distance * fx, y - settings.drop, z + settings.distance * fz)
     return Placement(origin, (fx, 0.0, fz), radians(settings.yaw_deg))
+
+
+def _sub(a, b):
+    return tuple(x - y for x, y in zip(a, b))
+
+
+def _dot(a, b):
+    return sum(x * y for x, y in zip(a, b))
+
+
+def _unit(v):
+    norm = _dot(v, v) ** 0.5
+    return None if norm < 1e-9 else tuple(x / norm for x in v)
+
+
+def hand_axes(points, side: str):
+    """The hand frame's x, y, z in the points' coordinates; None for a degenerate hand."""
+    z = _unit(_sub(points[MIDDLE_MCP], points[WRIST]))
+    if z is None:
+        return None
+    across = _sub(points[PINKY_MCP], points[INDEX_MCP])
+    y = _unit(_sub(across, tuple(_dot(across, z) * c for c in z)))
+    if y is None:
+        return None
+    x = (y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0])
+    if side == "left":
+        x = tuple(-c for c in x)  # a reflection: the left hand becomes a right one
+    return x, y, z
+
+
+def transform(matrix, point):
+    """``point`` through a column-major 4x4 ``matrix``."""
+    return tuple(
+        matrix[i] * point[0] + matrix[4 + i] * point[1] + matrix[8 + i] * point[2] + matrix[12 + i]
+        for i in range(3)
+    )
+
+
+def hand_on_robot(points, side: str, scale: float, robot_matrix):
+    """The hand's 25 joints, scaled, with its frame on the robot's root; None if degenerate."""
+    axes = hand_axes(points, side)
+    if axes is None:
+        return None
+    wrist = points[WRIST]
+    return [
+        transform(robot_matrix, tuple(scale * _dot(_sub(p, wrist), axis) for axis in axes))
+        for p in points
+    ]
 
 
 class PushButton:
@@ -369,6 +441,8 @@ class SimView:
         self.button = None
         self.layout = None
         self._held = None  # (grabber, offset from it to the origin) while moving
+        self.overlay = "off"
+        self.overlay_buttons = []  # (PushButton, mode)
         self._closed = {}  # grabber -> closed at the last step: a grab starts on closing
         self._shown = set()
         self._sent = {}  # key -> what was last sent, to skip repeats
@@ -442,7 +516,72 @@ class SimView:
         if self.robot.panel is not None:
             self.layout = PanelLayout(placement, self.robot.panel)
             upserts += self.layout.titles
+        self.overlay_buttons = []
+        if not self.robot.settings.overlay:
+            return upserts
+        x, top = OVERLAY_PLACE
+        pitch = OVERLAY_BUTTON[0] + PANEL_GAP
+        for i, (mode, text) in enumerate(OVERLAY_MODES):
+            right = x + (i - (len(OVERLAY_MODES) - 1) / 2) * pitch
+            button = PushButton(
+                placement, f"sim-overlay-{i}", text, right, top,
+                OVERLAY_BUTTON, font_size=0.0105, margin=(PANEL_GAP / 2, BUTTON_MARGIN),
+            )
+            self.overlay_buttons.append((button, mode))
+        upserts.append(label(placement, OVERLAY_TITLE_KEY, "Overlay", x, top + 0.03))
         return upserts
+
+    def _overlay_menu(self, pointers, now):
+        upserts = []
+        for button, mode in self.overlay_buttons:
+            if button.update(pointers, now):
+                self.overlay = mode
+        for button, mode in self.overlay_buttons:
+            chosen = mode == self.overlay
+            look = (button.hovered, chosen)
+            if self._sent.get(button.key) != look:
+                upserts += button.elements(chosen=chosen)
+                self._sent[button.key] = look
+        return upserts
+
+    @property
+    def scale(self) -> float:
+        return self.robot.panel.scale if self.robot.panel is not None else 1.0
+
+    def _hand_overlay(self, hands, ops):
+        """The user's right hand drawn on the robot (Hand on robot), or its removal."""
+        points = hands.get(OVERLAY_SIDE) if self.overlay == "hand" else None
+        joints = None
+        if points is not None and len(points) == 25:
+            joints = hand_on_robot(points, OVERLAY_SIDE, self.scale, self.placement.robot_matrix())
+        keys = [f"{HAND_JOINT_KEY}-{i}" for i in range(25)] + [HAND_BONES_KEY]
+        if joints is None:
+            shown = [key for key in keys if key in self._shown]
+            if shown:
+                ops.append(("remove", shown))
+                self._shown.difference_update(shown)
+            self._sent.pop(HAND_BONES_KEY, None)
+            return []
+        last = self._sent.get(HAND_BONES_KEY)
+        if last is not None and all(
+            max(abs(a - b) for a, b in zip(p, q)) < POINT_TOLERANCE for p, q in zip(joints, last)
+        ):
+            return []
+        self._sent[HAND_BONES_KEY] = joints
+        material = {"color": HAND_COLOR, "transparent": True, "opacity": HAND_OPACITY}
+        return [
+            *(
+                Sphere(key=key, args=[HAND_JOINT_RADIUS, 10, 8], position=list(point),
+                       materialType="standard", material=material)
+                for key, point in zip(keys, joints)
+            ),
+            Line(
+                key=HAND_BONES_KEY,
+                points=[list(joints[i]) for bone in BONES for i in bone],
+                segments=True, color=HAND_COLOR, lineWidth=3, transparent=True,
+                opacity=HAND_OPACITY,
+            ),
+        ]
 
     def _handle(self, grabbers):
         """Grab, move or let go of the handle; the upserts that brings."""
@@ -503,7 +642,7 @@ class SimView:
             self._sent[PANEL_STATUS_KEY] = panel.error
         return upserts
 
-    def step(self, now: float, head, pointers, grabbers=()):
+    def step(self, now: float, head, pointers, grabbers=(), hands=None):
         if not self.requested:
             return self._clear()
         ops, upserts = [], []
@@ -525,6 +664,8 @@ class SimView:
             self._sent[BACK_KEY] = hovered
         if self.layout is not None:
             upserts += self._panel(pointers, now, ops)
+        upserts += self._overlay_menu(pointers, now)
+        hands = hands or {}
 
         status = self._status(now)
         if self._sent.get(STATUS_KEY) != status:
@@ -563,6 +704,7 @@ class SimView:
                         COMMAND_KEY, command, opacity=GHOST_OPACITY[self._ghost_phase],
                     ))
                     self._sent[COMMAND_KEY] = command
+            upserts += self._hand_overlay(hands, ops)
 
         if upserts:
             ops.insert(0, ("upsert", upserts))

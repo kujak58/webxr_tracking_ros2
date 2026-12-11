@@ -26,4 +26,5 @@ webxr_tracking_ros2:
       distance: 0.45  # m ahead of the head when Sim starts
       drop: 0.25  # m below eye level, of the robot base
       yaw_deg: 0.0  # turn about the vertical; 0: URDF +X away from the user, +Z up
+      overlay: false  # Overlay menu of your hand and a robot hand (URDF root = palm)
       panel_file: ""  # buttons beside the robot that set a node's parameters (see panel.py); empty: none

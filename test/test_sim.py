@@ -2,7 +2,7 @@ import asyncio
 import shutil
 import socket
 import subprocess
-from math import radians
+from math import cos, radians, sin
 from pathlib import Path
 
 import pytest
@@ -24,16 +24,21 @@ from webxr_tracking_ros2.sim import (
     BACK_HOLD_SEC,
     BACK_KEY,
     BACK_LABEL_KEY,
+    BUTTON_HOLD_SEC,
+    CHOSEN_COLORS,
     COMMAND_KEY,
     END_SESSION_EVENT,
     GHOST_OPACITY,
     GHOST_REFRESH_SEC,
+    HAND_BONES_KEY,
+    HAND_JOINT_KEY,
     HANDLE_COLORS,
     HANDLE_KEY,
     HANDLE_REACH,
     HANDLE_UP,
     LIGHT_KEYS,
     MODE_EVENT,
+    OVERLAY_TITLE_KEY,
     PACKAGE_ROUTE,
     ROBOT_KEY,
     STATUS_KEY,
@@ -42,6 +47,8 @@ from webxr_tracking_ros2.sim import (
     SimSettings,
     SimView,
     back_button,
+    hand_axes,
+    hand_on_robot,
     mesh_packages,
     movable_joints,
     place,
@@ -147,6 +154,9 @@ def upserted(ops):
     return {element.key: element for op, items in ops if op == "upsert" for element in items}
 
 
+MENU_KEYS = {OVERLAY_TITLE_KEY} | {f"sim-overlay-{i}{suffix}" for i in range(2) for suffix in ("", "-label")}
+
+
 def test_view_sends_only_changes_and_ends_on_back():
     robot = SimRobot(SimSettings(command_topic="/command"))
     view = SimView(robot)
@@ -154,7 +164,7 @@ def test_view_sends_only_changes_and_ends_on_back():
     view.request(True)
     assert view.step(0.0, None, []) == []  # waits for the head
     first = upserted(view.step(0.0, HEAD, []))
-    assert set(first) == {BACK_KEY, BACK_LABEL_KEY, STATUS_KEY, HANDLE_KEY, *LIGHT_KEYS}
+    assert set(first) == {BACK_KEY, BACK_LABEL_KEY, STATUS_KEY, HANDLE_KEY, *LIGHT_KEYS}  # no menu
     assert "Waiting for /robot_description" in first[STATUS_KEY].children[0].children[0]
     assert view.step(0.1, HEAD, []) == []
 
@@ -378,3 +388,82 @@ def test_a_sim_failure_leaves_tracking_alone(caplog):
     tracking = Tracking(0.5, lambda *_: None, lambda *_: None)
     asyncio.run(asyncio.wait_for(show_sim(Session(), Broken(), tracking, 0.01), 1))
     assert "Sim stopped; tracking goes on" in caplog.text
+
+
+def posed_hand(side="right", seed=0):
+    """25 joints of a plausible hand, turned and moved somewhere in front of the user."""
+    import random
+
+    rng = random.Random(seed)
+    # In the hand frame: x out of the back, y toward the pinky, z toward the fingers.
+    local = [(0.0, 0.0, 0.0)]
+    for finger, y in enumerate((-0.03, -0.02, 0.0, 0.02, 0.035)):
+        base = 0.02 if finger == 0 else 0.03
+        count = 4 if finger == 0 else 5
+        local += [(rng.uniform(-0.01, 0.01), y, base + 0.022 * k) for k in range(count)]
+    if side == "left":
+        local = [(-x, y, z) for x, y, z in local]  # the mirror image
+    yaw, pitch = rng.uniform(-3, 3), rng.uniform(-1, 1)
+    def turn(p):
+        x, y, z = p
+        y, z = y * cos(pitch) - z * sin(pitch), y * sin(pitch) + z * cos(pitch)
+        x, z = x * cos(yaw) + z * sin(yaw), -x * sin(yaw) + z * cos(yaw)
+        return (x + 0.1, y + 1.2, z - 0.3)
+    return [turn(p) for p in local]
+
+
+def test_hand_on_robot_puts_the_wrist_on_the_root_and_scales():
+    points = posed_hand("right", seed=3)
+    robot = place(HEAD, SimSettings()).robot_matrix()
+    joints = hand_on_robot(points, "right", 1.25, robot)
+    assert joints[0] == pytest.approx(tuple(robot[12:15]))
+    def length(a, b):
+        return sum((x - y) ** 2 for x, y in zip(a, b)) ** 0.5
+    assert length(joints[0], joints[11]) == pytest.approx(1.25 * length(points[0], points[11]))
+    # A left hand is mirrored into the right hand of the same shape.
+    left = hand_on_robot(posed_hand("left", seed=3), "left", 1.25, robot)
+    assert [c for p in left for c in p] == pytest.approx([c for p in joints for c in p], abs=1e-9)
+
+
+def test_hand_frame_puts_the_middle_finger_on_z():
+    points = posed_hand(seed=5)
+    x, y, z = hand_axes(points, "right")
+    local = [sum((p - w) * a for p, w, a in zip(points[11], points[0], axis)) for axis in (x, y, z)]
+    assert local[0] == pytest.approx(0, abs=1e-9) and local[1] == pytest.approx(0, abs=1e-9)
+    assert local[2] > 0
+    assert hand_axes([points[0]] * 25, "right") is None
+
+
+def test_overlay_menu_draws_the_right_hand_on_the_robot():
+    robot = SimRobot(SimSettings(command_topic="/command", overlay=True))
+    robot.set_description(URDF)
+    robot.set_measured(["mcp_joint"], [0.1], 0.0)
+    view = SimView(robot)
+    view.request(True)
+    first = upserted(view.step(0.0, HEAD, []))
+    assert MENU_KEYS <= set(first)
+    assert first["sim-overlay-0"].material["color"] == CHOSEN_COLORS[0]  # Off
+
+    def press(mode, t, hands=None):
+        button = next(b for b, m in view.overlay_buttons if m == mode)
+        x, y, z = button.center
+        view.step(t, HEAD, [(x, y, z + 0.2)], (), hands)
+        view.step(t + 0.01, HEAD, [(x, y, z + 0.01)], (), hands)
+        return view.step(t + 0.01 + BUTTON_HOLD_SEC, HEAD, [(x, y, z + 0.01)], (), hands)
+
+    hand = posed_hand("right", seed=7)
+    assert not any(HAND_BONES_KEY in k for k in upserted(view.step(0.5, HEAD, [], (), {"right": hand})))
+    press("hand", 1.0)
+    assert view.overlay == "hand"
+    shown = upserted(view.step(2.0, HEAD, [], (), {"right": hand, "left": posed_hand("left")}))
+    joints = hand_on_robot(hand, "right", 1.0, view.placement.robot_matrix())
+    assert shown[f"{HAND_JOINT_KEY}-9"].position == pytest.approx(joints[9])
+    assert len(shown[HAND_BONES_KEY].points) == 48
+    assert view.step(2.1, HEAD, [], (), {"right": hand}) == []  # unchanged: nothing sent
+    # The right hand lost: its drawing goes.
+    ops = view.step(2.2, HEAD, [], (), {"left": posed_hand("left")})
+    assert ("remove", [*(f"{HAND_JOINT_KEY}-{i}" for i in range(25)), HAND_BONES_KEY]) in ops
+    view.step(2.3, HEAD, [], (), {"right": hand})
+    ops = press("off", 3.0, {"right": hand})
+    removed = {key for op, keys in ops if op == "remove" for key in keys}
+    assert HAND_BONES_KEY in removed and f"{HAND_JOINT_KEY}-0" in removed

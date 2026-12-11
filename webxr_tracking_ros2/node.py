@@ -82,6 +82,7 @@ class Bridge(Node):
             "sim.drop": 0.25,
             "sim.yaw_deg": 0.0,
             "sim.panel_file": "",
+            "sim.overlay": False,
         }
         params = self.declare_parameters("", [
             (name, value, ParameterDescriptor(read_only=True)) for name, value in defaults.items()
@@ -150,7 +151,7 @@ class Bridge(Node):
         sim = SimRobot(SimSettings(**{
             name: settings[f"sim.{name}"] for name in (
                 "joint_states_topic", "command_topic", "joint_prefix", "fps", "distance", "drop",
-                "yaw_deg",
+                "yaw_deg", "overlay",
             )
         }, description_topic=settings["sim.robot_description_topic"]), panel=panel)
         joint_qos = QoSProfile(
@@ -173,10 +174,10 @@ class Bridge(Node):
 
     def configure_panel(self, path):
         """Sim's panel: read and set the parameters a panel file names."""
-        node_name, controls = load_panel(path)
-        panel = ParameterPanel(node_name, controls)
+        panel = ParameterPanel(*load_panel(path))
+        node_name = panel.node
         client = AsyncParameterClient(self, node_name)
-        names = [control.parameter for control in controls]
+        names = panel.names
         # reading: when the pending read was sent (a node that restarts may never answer it)
         state = {"reading": None, "rejected": None}  # rejected: (reason, time)
 

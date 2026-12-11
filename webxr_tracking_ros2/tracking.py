@@ -45,6 +45,7 @@ class Tracking:
         self._head = None
         self._pointers = {}
         self._grabbers = {}
+        self._hands = {}
         self._update_validity()
 
     @property
@@ -66,6 +67,14 @@ class Tracking:
         """
         return [(stream, *g) for stream, g in self._grabbers.items() if stream in self.last_sample]
 
+    @property
+    def hands(self):
+        """Each tracked hand's 25 joint positions (WebXR order and coordinates), by side."""
+        return {
+            stream.split("/")[0]: joints for stream, joints in self._hands.items()
+            if stream in self.last_sample
+        }
+
     def connect(self, client):
         if self.client is not None:
             return False
@@ -82,6 +91,7 @@ class Tracking:
         self.last_sample.clear()
         self._pointers.clear()
         self._grabbers.clear()
+        self._hands.clear()
         self._update_validity()
 
     def _update_validity(self):
@@ -156,4 +166,6 @@ class Tracking:
                 if pose is not None:
                     self._pointers[pose_topic] = (pose[INDEX_TIP] if hand else pose).position
                     self._grabbers[pose_topic] = self._grabber(pose_topic, pose, state, hand)
+                    if hand:
+                        self._hands[pose_topic] = tuple(joint.position for joint in pose)
         self._update_validity()

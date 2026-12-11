@@ -26,6 +26,7 @@ controls:
     step: 0.05
     min: 0.5
     max: 2.0
+hand_scale: scaling_factor
 """
 
 
@@ -36,7 +37,8 @@ def write(tmp_path, text):
 
 
 def test_load_panel(tmp_path):
-    node, controls = load_panel(write(tmp_path, PANEL))
+    node, controls, hand_scale = load_panel(write(tmp_path, PANEL))
+    assert hand_scale == "scaling_factor"
     assert node == "/ryote_teleop"
     assert controls[0] == Control("method", choices=("direct", "vector", "position", "dexpilot"))
     assert controls[1] == Control("scaling_factor", "scaling", step=0.05, minimum=0.5, maximum=2.0)
@@ -53,6 +55,7 @@ def test_load_panel(tmp_path):
     ("node: /n\ncontrols: [{parameter: a, step: .nan}]", "must be a number"),
     ("node: /n\ncontrols: [{parameter: a, step: 1, colour: red}]", "unknown keys colour"),
     ("node: /n\ncontrols: [{parameter: a, step: 1}, {parameter: a, step: 2}]", "twice"),
+    ("node: /n\ncontrols: [{parameter: a, step: 1}]\nhand_scale: 2", "hand_scale must be"),
 ])
 def test_bad_panel_files_say_what_is_wrong(tmp_path, text, message):
     with pytest.raises(ValueError, match=message):
@@ -140,3 +143,13 @@ def test_view_presses_panel_buttons_and_shows_the_values():
     view.step(1.1, HEAD, [(x, y, z + 0.01)])
     view.step(1.1 + BUTTON_HOLD_SEC, HEAD, [(x, y, z + 0.01)])
     assert asked[-1] == ("scaling_factor", 1.25)
+
+
+def test_hand_scale_is_read_and_falls_back_to_one():
+    panel = ParameterPanel("/n", [Control("method", choices=("a",))], hand_scale="scaling_factor")
+    assert panel.names == ["method", "scaling_factor"]
+    assert panel.scale == 1.0
+    panel.set_values({"scaling_factor": 1.25})
+    assert panel.scale == 1.25
+    panel.set_values({"scaling_factor": 0.0})
+    assert panel.scale == 1.0

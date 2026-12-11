@@ -35,7 +35,7 @@ def launch_tracking(context):
             overrides[parameter] = (
                 int(value) if name in INTEGERS else float(value) if name in FLOATS else value
             )
-    for name, parameter in (("raw", "raw"), ("sim", "sim.enabled")):
+    for name, parameter in (("raw", "raw"), ("sim", "sim.enabled"), ("sim_overlay", "sim.overlay")):
         value = LaunchConfiguration(name).perform(context)
         if value:
             overrides[parameter] = value == "true"
@@ -59,6 +59,10 @@ def generate_launch_description():
         DeclareLaunchArgument(
             "sim", default_value="", choices=["", "true", "false"],
             description="Offer the Sim button (a robot from ROS in XR); empty uses the YAML setting.",
+        ),
+        DeclareLaunchArgument(
+            "sim_overlay", default_value="", choices=["", "true", "false"],
+            description="Sim: offer the hand/robot Overlay menu (robot hands); empty uses the YAML.",
         ),
         *(DeclareLaunchArgument(name, default_value="", description=description)
           for name, (_, description) in ARGUMENTS.items()),

@@ -10,10 +10,14 @@ A YAML file names the node and its controls::
         step: 0.05
         min: 0.5
         max: 2.0
+    hand_scale: scaling_factor
 
 A control with ``choices`` shows one button per choice; one with ``step``
 shows - and + buttons around its value. The ROS side (node.py) fills in the
 values and sends the requests; everything here runs on the Vuer event loop.
+
+``hand_scale`` (optional) names a number parameter of the node: robot size /
+human size, for Sim's overlay of the user's hand and the robot.
 """
 
 from dataclasses import dataclass
@@ -82,15 +86,15 @@ def control_from(item, where: str) -> Control:
     return Control(parameter, str(item.get("label", "")), step=step, minimum=bounds[0], maximum=bounds[1])
 
 
-def load_panel(path) -> tuple[str, tuple[Control, ...]]:
-    """The node and controls of a panel file; ValueError names what is wrong."""
+def load_panel(path) -> tuple[str, tuple[Control, ...], str | None]:
+    """The node, controls and hand_scale of a panel file; ValueError names what is wrong."""
     path = Path(path)
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as error:
         raise ValueError(f"sim.panel_file {path}: {error}") from error
-    if not isinstance(data, dict) or set(data) - {"node", "controls"}:
-        raise ValueError(f"sim.panel_file {path}: expected only node and controls")
+    if not isinstance(data, dict) or set(data) - {"node", "controls", "hand_scale"}:
+        raise ValueError(f"sim.panel_file {path}: expected only node, controls and hand_scale")
     node = data.get("node")
     if not isinstance(node, str) or not node.startswith("/"):
         raise ValueError(f"sim.panel_file {path}: node must be a full node name like /ryote_teleop")
@@ -101,21 +105,41 @@ def load_panel(path) -> tuple[str, tuple[Control, ...]]:
     names = [control.parameter for control in controls]
     if len(set(names)) != len(names):
         raise ValueError(f"sim.panel_file {path}: a parameter appears twice")
-    return node, controls
+    hand_scale = data.get("hand_scale")
+    if hand_scale is not None and (not isinstance(hand_scale, str) or not hand_scale):
+        raise ValueError(f"sim.panel_file {path}: hand_scale must be a parameter name")
+    return node, controls, hand_scale
 
 
 class ParameterPanel:
     """The remote node's values as last read, and a way to ask for new ones."""
 
-    def __init__(self, node: str, controls):
+    def __init__(self, node: str, controls, hand_scale: str | None = None):
         self.node = node
         self.controls = tuple(controls)
+        self.hand_scale = hand_scale
         self.values = {}
         self.error = f"Waiting for {node}"
         self.request = None  # set by the ROS side: (parameter, value) -> None
 
+    @property
+    def names(self) -> list[str]:
+        """The parameters to read: the controls', then hand_scale's."""
+        names = [control.parameter for control in self.controls]
+        if self.hand_scale and self.hand_scale not in names:
+            names.append(self.hand_scale)
+        return names
+
+    @property
+    def scale(self) -> float:
+        """hand_scale's value, or 1 while unknown or not a positive number."""
+        value = self.values.get(self.hand_scale)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and value > 0:
+            return float(value)
+        return 1.0
+
     def set_values(self, values: dict) -> None:
-        names = {control.parameter for control in self.controls}
+        names = set(self.names)
         self.values.update({k: v for k, v in values.items() if k in names})
 
     def press(self, control: Control, action) -> None:

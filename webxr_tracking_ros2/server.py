@@ -119,7 +119,7 @@ async def show_sim(session, view, tracking, period):
         while True:
             if len(session.uplink_queue) < SIM_QUEUE_LIMIT:
                 for operation, argument in view.step(
-                    monotonic(), tracking.head, tracking.pointers, tracking.grabbers,
+                    monotonic(), tracking.head, tracking.pointers, tracking.grabbers, tracking.hands,
                 ):
                     if operation == "upsert":
                         session.upsert @ argument
