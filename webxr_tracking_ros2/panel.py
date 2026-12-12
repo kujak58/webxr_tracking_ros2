@@ -11,6 +11,9 @@ A YAML file names the node and its controls::
         min: 0.5
         max: 2.0
     hand_scale: scaling_factor
+    hand_anchor:
+      joint: middle-finger-phalanx-proximal
+      link: middle_proximal_link
 
 A control with ``choices`` shows one button per choice; one with ``step``
 shows - and + buttons around its value. The ROS side (node.py) fills in the
@@ -18,6 +21,10 @@ values and sends the requests; everything here runs on the Vuer event loop.
 
 ``hand_scale`` (optional) names a number parameter of the node: robot size /
 human size, for Sim's overlay of the user's hand and the robot.
+
+``hand_anchor`` (optional) puts a WebXR hand joint of the overlay on a URDF
+link's origin (taken with every joint at 0), instead of the wrist on the root
+link: use the point the node aligns the hand on.
 """
 
 from dataclasses import dataclass
@@ -27,6 +34,20 @@ from pathlib import Path
 import yaml
 
 KEYS = {"parameter", "label", "choices", "step", "min", "max"}
+PANEL_KEYS = {"node", "controls", "hand_scale", "hand_anchor"}
+# The WebXR hand joints, in the order of a hand's 25 points
+HAND_JOINTS = (
+    "wrist",
+    "thumb-metacarpal",
+    "thumb-phalanx-proximal",
+    "thumb-phalanx-distal",
+    "thumb-tip",
+    *(
+        f"{finger}-{part}"
+        for finger in ("index-finger", "middle-finger", "ring-finger", "pinky-finger")
+        for part in ("metacarpal", "phalanx-proximal", "phalanx-intermediate", "phalanx-distal", "tip")
+    ),
+)
 
 
 @dataclass(frozen=True)
@@ -86,15 +107,18 @@ def control_from(item, where: str) -> Control:
     return Control(parameter, str(item.get("label", "")), step=step, minimum=bounds[0], maximum=bounds[1])
 
 
-def load_panel(path) -> tuple[str, tuple[Control, ...], str | None]:
-    """The node, controls and hand_scale of a panel file; ValueError names what is wrong."""
+def load_panel(path) -> tuple[str, tuple[Control, ...], str | None, tuple[int, str] | None]:
+    """The node, controls, hand_scale and hand_anchor (joint index, link) of a panel
+    file; ValueError names what is wrong."""
     path = Path(path)
     try:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError) as error:
         raise ValueError(f"sim.panel_file {path}: {error}") from error
-    if not isinstance(data, dict) or set(data) - {"node", "controls", "hand_scale"}:
-        raise ValueError(f"sim.panel_file {path}: expected only node, controls and hand_scale")
+    if not isinstance(data, dict) or set(data) - PANEL_KEYS:
+        raise ValueError(
+            f"sim.panel_file {path}: expected only node, controls, hand_scale and hand_anchor"
+        )
     node = data.get("node")
     if not isinstance(node, str) or not node.startswith("/"):
         raise ValueError(f"sim.panel_file {path}: node must be a full node name like /ryote_teleop")
@@ -108,16 +132,34 @@ def load_panel(path) -> tuple[str, tuple[Control, ...], str | None]:
     hand_scale = data.get("hand_scale")
     if hand_scale is not None and (not isinstance(hand_scale, str) or not hand_scale):
         raise ValueError(f"sim.panel_file {path}: hand_scale must be a parameter name")
-    return node, controls, hand_scale
+    return node, controls, hand_scale, anchor_from(data.get("hand_anchor"), path)
+
+
+def anchor_from(item, path) -> tuple[int, str] | None:
+    """hand_anchor {joint, link} -> (WebXR joint index, link name)."""
+    if item is None:
+        return None
+    if not isinstance(item, dict) or set(item) != {"joint", "link"}:
+        raise ValueError(f"sim.panel_file {path}: hand_anchor needs joint and link")
+    joint, link = item["joint"], item["link"]
+    if joint not in HAND_JOINTS:
+        raise ValueError(
+            f"sim.panel_file {path}: hand_anchor joint {joint!r} is not a WebXR hand joint "
+            f"(e.g. wrist, middle-finger-phalanx-proximal)"
+        )
+    if not isinstance(link, str) or not link:
+        raise ValueError(f"sim.panel_file {path}: hand_anchor link must be a URDF link name")
+    return HAND_JOINTS.index(joint), link
 
 
 class ParameterPanel:
     """The remote node's values as last read, and a way to ask for new ones."""
 
-    def __init__(self, node: str, controls, hand_scale: str | None = None):
+    def __init__(self, node: str, controls, hand_scale: str | None = None, hand_anchor=None):
         self.node = node
         self.controls = tuple(controls)
         self.hand_scale = hand_scale
+        self.hand_anchor = hand_anchor  # (WebXR joint index, URDF link), or None: the wrist
         self.values = {}
         self.error = f"Waiting for {node}"
         self.request = None  # set by the ROS side: (parameter, value) -> None

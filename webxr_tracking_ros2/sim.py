@@ -81,9 +81,10 @@ MOVE_STEP = 0.002
 HANDLE_COLORS = ("#8a8fa3", "#5b6cff", "#45b06f")
 STATUS_UP = -0.06  # the status text, below the handle
 # Overlay of the user's hand and the robot, aligned the way retargeting aligns
-# them: the hand frame (origin at the wrist, z toward the middle MCP, y from the
-# index MCP toward the pinky's, x = y cross z, mirrored for a left hand) on the
-# URDF's root link (the palm), the hand scaled by the panel's hand_scale.
+# them: the hand frame (z from the wrist toward the middle MCP, y from the
+# index MCP toward the pinky's, x = y cross z, mirrored for a left hand) along
+# the URDF's root link (the palm), the hand scaled by the panel's hand_scale,
+# with the wrist on the root's origin or the panel's hand_anchor joint on its link.
 OVERLAY_MODES = (("off", "Off"), ("hand", "Hand on robot"))
 OVERLAY_PLACE = (-0.215, -0.035)  # the buttons' center (m: right, up)
 OVERLAY_SIDE = "right"  # the hand drawn
@@ -160,6 +161,7 @@ class SimRobot:
         self.settings = settings or SimSettings()
         self.panel = panel  # a ParameterPanel, or None
         self.urdf = None
+        self.anchor = None  # (WebXR joint index, point in the root link's frame), or None
         self.packages = frozenset()
         self.joints = frozenset()
         self.revision = 0
@@ -179,6 +181,14 @@ class SimRobot:
         if urdf != self.urdf:
             self.urdf, self.packages, self.joints = urdf, mesh_packages(urdf), joints
             self.revision += 1
+            self.anchor = None
+            anchor = self.panel.hand_anchor if self.panel is not None else None
+            if anchor is not None:
+                point = link_origin(urdf, anchor[1])
+                if point is None:
+                    self.error = f"hand_anchor link {anchor[1]} is not in the URDF"
+                else:
+                    self.anchor = (anchor[0], point)
 
     def _positions(self, names, positions) -> dict[str, float]:
         prefix = self.settings.joint_prefix
@@ -280,16 +290,55 @@ def transform(matrix, point):
     )
 
 
-def hand_on_robot(points, side: str, scale: float, robot_matrix):
-    """The hand's 25 joints, scaled, with its frame on the robot's root; None if degenerate."""
+def hand_on_robot(points, side: str, scale: float, robot_matrix, anchor=None):
+    """The hand's 25 joints, scaled, with its frame along the robot's root; None if degenerate.
+
+    ``anchor`` (joint index, point in the root's frame) puts that joint on the
+    point; None puts the wrist on the root's origin.
+    """
     axes = hand_axes(points, side)
     if axes is None:
         return None
-    wrist = points[WRIST]
+    index, at = anchor if anchor is not None else (WRIST, (0.0, 0.0, 0.0))
+    base = points[index]
     return [
-        transform(robot_matrix, tuple(scale * _dot(_sub(p, wrist), axis) for axis in axes))
+        transform(
+            robot_matrix,
+            tuple(a + scale * _dot(_sub(p, base), axis) for a, axis in zip(at, axes)),
+        )
         for p in points
     ]
+
+
+def _rpy_matrix(rpy):
+    """URDF rpy (fixed x, y, z) -> 3x3 rows."""
+    r, p, y = rpy
+    cr, sr, cp, sp, cy, sy = cos(r), sin(r), cos(p), sin(p), cos(y), sin(y)
+    return (
+        (cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr),
+        (sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr),
+        (-sp, cp * sr, cp * cr),
+    )
+
+
+def link_origin(urdf: str, link: str):
+    """Where ``link``'s origin is in the root link's frame with every joint at 0; None
+    if the URDF has no such link."""
+    root = ET.fromstring(urdf)
+    by_child = {joint.find("child").get("link"): joint for joint in root.iter("joint")
+                if joint.find("child") is not None and joint.find("parent") is not None}
+    if link not in {element.get("name") for element in root.iter("link")}:
+        return None
+    point = (0.0, 0.0, 0.0)
+    joint = by_child.get(link)
+    while joint is not None:
+        origin = joint.find("origin")
+        xyz = [float(v) for v in (origin.get("xyz", "0 0 0") if origin is not None else "0 0 0").split()]
+        rpy = [float(v) for v in (origin.get("rpy", "0 0 0") if origin is not None else "0 0 0").split()]
+        rows = _rpy_matrix(rpy)
+        point = tuple(_dot(row, point) + offset for row, offset in zip(rows, xyz))
+        joint = by_child.get(joint.find("parent").get("link"))
+    return point
 
 
 class PushButton:
@@ -553,7 +602,8 @@ class SimView:
         points = hands.get(OVERLAY_SIDE) if self.overlay == "hand" else None
         joints = None
         if points is not None and len(points) == 25:
-            joints = hand_on_robot(points, OVERLAY_SIDE, self.scale, self.placement.robot_matrix())
+            joints = hand_on_robot(points, OVERLAY_SIDE, self.scale, self.placement.robot_matrix(),
+                                   self.robot.anchor)
         keys = [f"{HAND_JOINT_KEY}-{i}" for i in range(25)] + [HAND_BONES_KEY]
         if joints is None:
             shown = [key for key in keys if key in self._shown]

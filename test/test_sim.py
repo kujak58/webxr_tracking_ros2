@@ -49,6 +49,7 @@ from webxr_tracking_ros2.sim import (
     back_button,
     hand_axes,
     hand_on_robot,
+    link_origin,
     mesh_packages,
     movable_joints,
     place,
@@ -423,6 +424,46 @@ def test_hand_on_robot_puts_the_wrist_on_the_root_and_scales():
     # A left hand is mirrored into the right hand of the same shape.
     left = hand_on_robot(posed_hand("left", seed=3), "left", 1.25, robot)
     assert [c for p in left for c in p] == pytest.approx([c for p in joints for c in p], abs=1e-9)
+
+
+def test_hand_on_robot_can_put_another_joint_on_a_link():
+    points = posed_hand("right", seed=3)
+    robot = place(HEAD, SimSettings()).robot_matrix()
+    at = (0.01, -0.012, 0.124)
+    joints = hand_on_robot(points, "right", 1.1, robot, anchor=(11, at))
+    root = hand_on_robot(points, "right", 1.1, IDENTITY, anchor=(11, at))
+    assert root[11] == pytest.approx(at)
+    plain = hand_on_robot(points, "right", 1.1, IDENTITY)
+    # Only a translation: the middle MCP moves from where the wrist anchor put it onto the point
+    shift = [a - b for a, b in zip(root[11], plain[11])]
+    assert [c for p in root for c in p] == pytest.approx(
+        [c + s for p in plain for c, s in zip(p, shift)], abs=1e-12)
+    assert joints[11] == pytest.approx(tuple(
+        sum(robot[4 * k + i] * at[k] for k in range(3)) + robot[12 + i] for i in range(3)))
+
+
+def test_link_origin_follows_the_joint_origins():
+    urdf = """<robot name="r"><link name="palm"/><link name="a"/><link name="b"/>
+      <joint name="j1" type="fixed"><parent link="palm"/><child link="a"/>
+        <origin xyz="0 0 0.1" rpy="0 0 1.5707963267948966"/></joint>
+      <joint name="j2" type="revolute"><parent link="a"/><child link="b"/>
+        <origin xyz="0.02 0 0.03"/><axis xyz="0 1 0"/>
+        <limit lower="-1" upper="1" effort="1" velocity="1"/></joint></robot>"""
+    assert link_origin(urdf, "palm") == pytest.approx((0, 0, 0))
+    assert link_origin(urdf, "b") == pytest.approx((0.0, 0.02, 0.13))
+    assert link_origin(urdf, "nowhere") is None
+
+
+def test_a_missing_anchor_link_is_reported():
+    from webxr_tracking_ros2.panel import Control, ParameterPanel
+    panel = ParameterPanel("/n", [Control("a", step=1.0)], "a", (11, "palm_link"))
+    robot = SimRobot(SimSettings(), panel=panel)
+    robot.set_description(URDF)
+    assert robot.error == "hand_anchor link palm_link is not in the URDF"
+    assert robot.anchor is None
+    panel.hand_anchor = (11, "finger")
+    robot.set_description(URDF.replace("toy", "toy2"))
+    assert robot.anchor == (11, (0.0, 0.0, 0.0))
 
 
 def test_hand_frame_puts_the_middle_finger_on_z():

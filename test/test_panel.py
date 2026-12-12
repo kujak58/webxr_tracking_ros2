@@ -27,6 +27,7 @@ controls:
     min: 0.5
     max: 2.0
 hand_scale: scaling_factor
+hand_anchor: {joint: middle-finger-phalanx-proximal, link: middle_proximal_link}
 """
 
 
@@ -37,8 +38,9 @@ def write(tmp_path, text):
 
 
 def test_load_panel(tmp_path):
-    node, controls, hand_scale = load_panel(write(tmp_path, PANEL))
+    node, controls, hand_scale, hand_anchor = load_panel(write(tmp_path, PANEL))
     assert hand_scale == "scaling_factor"
+    assert hand_anchor == (11, "middle_proximal_link")
     assert node == "/ryote_teleop"
     assert controls[0] == Control("method", choices=("direct", "vector", "position", "dexpilot"))
     assert controls[1] == Control("scaling_factor", "scaling", step=0.05, minimum=0.5, maximum=2.0)
@@ -56,6 +58,9 @@ def test_load_panel(tmp_path):
     ("node: /n\ncontrols: [{parameter: a, step: 1, colour: red}]", "unknown keys colour"),
     ("node: /n\ncontrols: [{parameter: a, step: 1}, {parameter: a, step: 2}]", "twice"),
     ("node: /n\ncontrols: [{parameter: a, step: 1}]\nhand_scale: 2", "hand_scale must be"),
+    ("node: /n\ncontrols: [{parameter: a, step: 1}]\nhand_anchor: {joint: knuckle, link: l}",
+     "not a WebXR hand joint"),
+    ("node: /n\ncontrols: [{parameter: a, step: 1}]\nhand_anchor: {joint: wrist}", "needs joint and link"),
 ])
 def test_bad_panel_files_say_what_is_wrong(tmp_path, text, message):
     with pytest.raises(ValueError, match=message):
